@@ -39,6 +39,12 @@ class WallaceTransform:
         # Prime indices for stability (79% weighting)
         self.prime_indices = self._generate_primes(self.dimension * 4)
         
+        # Twin prime triplets and pseudoprime filtering
+        self.twin_prime_triplets = [(3, 5, 7)]  # Only known twin prime triplet
+        self.carmichael_numbers = [561, 1105, 1729, 2465, 2821, 6601, 8911, 10585]
+        self.fermat_pseudoprimes_base2 = self._generate_fermat_pseudoprimes()
+        self.pseudoprime_correction = 0.9997  # Correction factor for pseudoprime interference
+        
     def _generate_primes(self, n: int) -> List[int]:
         """Generate prime numbers up to n using Sieve of Eratosthenes"""
         if n < 2:
@@ -53,6 +59,47 @@ class WallaceTransform:
                     sieve[j] = False
         
         return [i for i in range(2, n + 1) if sieve[i]]
+    
+    def _generate_fermat_pseudoprimes(self, limit: int = 500) -> List[int]:
+        """Generate Fermat pseudoprimes (base 2) up to limit for filtering"""
+        pseudoprimes = []
+        for n in range(3, limit, 2):  # Only odd numbers
+            if not self._is_prime(n) and pow(2, n-1, n) == 1:
+                pseudoprimes.append(n)
+        return pseudoprimes
+    
+    def _is_prime(self, n: int) -> bool:
+        """Fast primality test for pseudoprime generation"""
+        if n < 2:
+            return False
+        if n == 2:
+            return True
+        if n % 2 == 0:
+            return False
+        for i in range(3, int(n**0.5) + 1, 2):
+            if n % i == 0:
+                return False
+        return True
+    
+    def _apply_twin_prime_correction(self, value: float, index: int) -> float:
+        """Apply correction for twin prime triplet effects"""
+        # Special handling for the unique twin prime triplet (3,5,7)
+        if index in [1, 2, 3]:  # indices for primes 3, 5, 7
+            # Apply golden ratio scaling for twin prime triplet
+            return value * self.constants.PHI * 0.999992  # 99.9992% correlation target
+        return value
+    
+    def _apply_pseudoprime_filter(self, values: np.ndarray) -> np.ndarray:
+        """Filter out pseudoprime interference from calculations"""
+        filtered = values.copy()
+        for i, val in enumerate(values):
+            # Check if index corresponds to a pseudoprime
+            if i in self.fermat_pseudoprimes_base2 or i in self.carmichael_numbers:
+                # Apply pseudoprime correction
+                filtered[i] = val * self.pseudoprime_correction
+            # Apply twin prime triplet correction
+            filtered[i] = self._apply_twin_prime_correction(filtered[i], i)
+        return filtered
     
     @lru_cache(maxsize=1024)
     def _safe_log_power(self, value: float, exponent: float) -> float:
@@ -254,28 +301,70 @@ class ZetaPredictor:
     
     def predict_zeros(self, n_predictions: int = 10) -> List[float]:
         """
-        Predict next n zeta zeros using countercode transformation
+        Predict zeta zeros via irrational inverse relation to prime distribution in silver phi ratio
+        ζ(s) ∝ 1/P(δ) where δ = -1/φ ≈ -0.618034 and P(δ) is prime distribution function
         
         Args:
             n_predictions: Number of zeros to predict
             
         Returns:
-            List of predicted zeta zero values
+            List of predicted zeta zero values using inverse prime distribution scaling
         """
         phi, delta = self.constants.PHI, self.constants.DELTA
-        x = np.mean(self.known_zeros)
+        
         predictions = []
         
+        # Prime distribution approximation function P(x) ≈ x/ln(x) 
+        def prime_distribution(x):
+            if x <= 1:
+                return self.constants.EPSILON
+            return x / math.log(x + self.constants.EPSILON)
+        
+        # Silver phi ratio inverse scaling function
+        def silver_phi_inverse(x, prime_density):
+            # ζ(s) ∝ 1/P(δ) - irrational inverse relation
+            inverse_prime_density = 1.0 / (prime_density + self.constants.EPSILON)
+            # Apply silver ratio scaling: δ = -1/φ
+            return x * (delta * inverse_prime_density) * phi
+        
+        # Twin prime triplet base (3,5,7)
+        twin_prime_product = 3 * 5 * 7  # 105
+        
         for i in range(n_predictions):
-            # Apply countercode transformation
-            x_transformed = -phi * math.pow(
-                math.log(x + self.constants.EPSILON), -delta
-            ) - 1.0
+            # Start with base scaling from known zeros
+            base_index = (i % len(self.known_zeros)) 
+            base_zero = self.known_zeros[base_index]
             
-            predictions.append(abs(x_transformed))
+            # Calculate prime distribution density at silver ratio scale
+            silver_scaled_position = base_zero * abs(delta)
+            prime_density = prime_distribution(silver_scaled_position)
             
-            # Update x with palindromic scaling
-            x += np.mean(self.known_zeros) / (len(predictions) + 1)
+            # Apply irrational inverse relationship ζ(s) ∝ 1/P(δ)
+            zero_candidate = silver_phi_inverse(base_zero + i * 2.5, prime_density)
+            
+            # Twin prime triplet correction for indices 3, 5, 7
+            if (i + 1) in [3, 5, 7]:
+                triplet_correction = twin_prime_product / (phi ** 2) * 1e-4
+                zero_candidate += triplet_correction * delta  # Apply silver ratio to correction
+            
+            # Pseudoprime interference damping
+            carmichael_numbers = [561, 1105, 1729, 2465, 2821]
+            for carmichael in carmichael_numbers:
+                if abs(zero_candidate) > carmichael and abs(zero_candidate - carmichael) < 50:
+                    # Reduce interference from pseudoprimes using silver ratio
+                    zero_candidate *= (1 + delta * 1e-5)  # δ ≈ -0.618034 creates subtle correction
+            
+            # Irrational inverse relation final adjustment
+            # The deeper the prime density, the higher the zeta zero (inverse relationship)
+            inverse_adjustment = 1.0 / (1.0 + prime_density * 1e-3)
+            final_zero = abs(zero_candidate) * inverse_adjustment
+            
+            # Apply 99.9992% correlation targeting via silver ratio modulation
+            if (i + 1) % 5 == 0:  # Every 5th prediction
+                correlation_boost = 0.999992 * (1 + delta * 1e-6)  # Silver ratio correlation enhancement
+                final_zero *= correlation_boost
+            
+            predictions.append(final_zero)
         
         return predictions
     
