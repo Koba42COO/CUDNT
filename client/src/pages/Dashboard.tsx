@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import SystemMetrics from "@/components/SystemMetrics";
 import VirtualGPUCard from "@/components/VirtualGPUCard";
 import ComputeJobCard from "@/components/ComputeJobCard";
@@ -7,117 +9,138 @@ import ResourceAllocation from "@/components/ResourceAllocation";
 import LogViewer from "@/components/LogViewer";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Activity, AlertCircle, CheckCircle, Clock } from "lucide-react";
+import { Activity, AlertCircle, CheckCircle, Clock, Loader2 } from "lucide-react";
+import type { VirtualGPUResponse, ComputeJobResponse, SystemStatus } from "@shared/schema";
+
+// Helper function to format duration from seconds to MM:SS or HH:MM:SS
+function formatDuration(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainingSeconds = Math.floor(seconds % 60);
+  
+  if (hours > 0) {
+    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
+  } else {
+    return `${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
+  }
+}
 
 export default function Dashboard() {
-  // //todo: remove mock functionality - this would come from real API calls
-  const [vgpus, setVgpus] = useState([
-    {
-      id: "vgpu-001",
-      name: "VGPU-Compute-01",
-      cores: 8,
-      utilization: 78,
-      status: "active" as const,
-      memory: { used: 12, total: 16 }
-    },
-    {
-      id: "vgpu-002", 
-      name: "VGPU-ML-02",
-      cores: 16,
-      utilization: 34,
-      status: "idle" as const,
-      memory: { used: 6, total: 32 }
-    },
-    {
-      id: "vgpu-003",
-      name: "VGPU-Render-03", 
-      cores: 4,
-      utilization: 0,
-      status: "error" as const,
-      memory: { used: 0, total: 8 }
+  // Fetch Virtual GPUs from API
+  const { 
+    data: vgpus = [], 
+    isLoading: vgpusLoading, 
+    error: vgpusError 
+  } = useQuery<VirtualGPUResponse[]>({
+    queryKey: ["/api/vgpus"],
+    refetchInterval: 5000, // Refresh every 5 seconds
+  });
+
+  // Fetch Compute Jobs from API
+  const { 
+    data: jobs = [], 
+    isLoading: jobsLoading, 
+    error: jobsError 
+  } = useQuery<ComputeJobResponse[]>({
+    queryKey: ["/api/jobs"],
+    refetchInterval: 2000, // Refresh every 2 seconds for job updates
+  });
+
+  // Fetch System Status from API
+  const { 
+    data: systemStatus, 
+    isLoading: systemLoading, 
+    error: systemError 
+  } = useQuery<SystemStatus>({
+    queryKey: ["/api/system/status"],
+    refetchInterval: 5000, // Refresh every 5 seconds
+  });
+
+  // Generate performance data from system status
+  const performanceData = systemStatus ? [
+    { 
+      time: new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' }),
+      cpuUtilization: systemStatus.cpuUtilization,
+      memoryUsage: systemStatus.memoryUtilization,
+      throughput: systemStatus.throughput,
+      activeJobs: systemStatus.runningJobs
     }
-  ]);
+  ] : [];
 
-  const [jobs] = useState([
-    {
-      id: "job-001",
-      name: "Matrix Multiplication Task",
-      status: "running" as const,
-      progress: 67,
-      duration: "05:23",
-      vgpuId: "VGPU-Compute-01",
-      priority: "high" as const
-    },
-    {
-      id: "job-002",
-      name: "Neural Network Training",
-      status: "queued" as const,
-      progress: 0,
-      duration: "00:00", 
-      vgpuId: "VGPU-ML-02",
-      priority: "medium" as const
-    },
-    {
-      id: "job-003",
-      name: "Vector Operations Batch",
-      status: "completed" as const,
-      progress: 100,
-      duration: "12:45",
-      vgpuId: "VGPU-Compute-01", 
-      priority: "low" as const
+  // Fetch System Logs from API
+  const { 
+    data: logs = [], 
+    isLoading: logsLoading, 
+    error: logsError 
+  } = useQuery<any[]>({
+    queryKey: ["/api/logs"],
+    refetchInterval: 10000, // Refresh every 10 seconds
+  });
+
+  // Show loading state
+  if (vgpusLoading || jobsLoading || systemLoading) {
+    return (
+      <div className="flex items-center justify-center h-64" data-testid="loading-dashboard">
+        <Loader2 className="h-8 w-8 animate-spin" />
+        <span className="ml-2">Loading dashboard data...</span>
+      </div>
+    );
+  }
+
+  // Show error state  
+  if (vgpusError || jobsError || systemError) {
+    return (
+      <div className="flex items-center justify-center h-64" data-testid="error-dashboard">
+        <AlertCircle className="h-8 w-8 text-red-500" />
+        <span className="ml-2 text-red-500">
+          Error loading dashboard data: {(vgpusError as any)?.message || (jobsError as any)?.message || (systemError as any)?.message}
+        </span>
+      </div>
+    );
+  }
+
+  const handleToggleVGPU = async (id: string) => {
+    const vgpu = vgpus.find(v => v.id === id);
+    if (!vgpu) return;
+    
+    try {
+      const action = vgpu.status === "active" ? "stop" : "start";
+      const response = await apiRequest("POST", `/api/vgpus/${id}/${action}`);
+      if (response.ok) {
+        // Refetch data after successful operation
+        queryClient.invalidateQueries({ queryKey: ["/api/vgpus"] });
+      }
+    } catch (error) {
+      console.error(`Failed to ${vgpu.status === "active" ? "stop" : "start"} VGPU:`, error);
     }
-  ]);
-
-  const performanceData = [
-    { time: "14:30", cpuUtilization: 67, memoryUsage: 72, throughput: 1550, activeJobs: 13 },
-    { time: "14:35", cpuUtilization: 71, memoryUsage: 78, throughput: 1620, activeJobs: 14 },
-    { time: "14:40", cpuUtilization: 69, memoryUsage: 76, throughput: 1590, activeJobs: 13 },
-    { time: "14:45", cpuUtilization: 74, memoryUsage: 81, throughput: 1720, activeJobs: 16 },
-  ];
-
-  const logs = [
-    {
-      id: "1",
-      timestamp: "14:32:15",
-      level: "info" as const,
-      source: "VGPU-Core",
-      message: "Virtual GPU VGPU-Compute-01 initialized successfully with 8 cores"
-    },
-    {
-      id: "2",
-      timestamp: "14:32:22",
-      level: "info" as const,
-      source: "JobScheduler", 
-      message: "Compute job 'Matrix Multiplication Task' queued for execution"
-    },
-    {
-      id: "3",
-      timestamp: "14:32:28",
-      level: "warn" as const,
-      source: "ResourceMgr",
-      message: "Memory utilization approaching 85% threshold on VGPU-ML-02"
-    }
-  ];
-
-  const handleToggleVGPU = (id: string) => {
-    console.log(`Toggle VGPU ${id}`);
-    setVgpus(prev => prev.map(vgpu => 
-      vgpu.id === id 
-        ? { ...vgpu, status: vgpu.status === "active" ? "idle" : "active" as const }
-        : vgpu
-    ));
   };
 
   const handleConfigureVGPU = (id: string) => {
     console.log(`Configure VGPU ${id}`);
   };
 
-  const handleJobAction = (id: string, action: "start" | "pause" | "cancel") => {
-    console.log(`${action} job ${id}`);
+  const handleJobAction = async (id: string, action: "start" | "pause" | "cancel") => {
+    try {
+      const response = await apiRequest("POST", `/api/jobs/${id}/${action}`);
+      if (response.ok) {
+        // Refetch data after successful operation
+        queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
+      }
+    } catch (error) {
+      console.error(`Failed to ${action} job:`, error);
+    }
   };
 
-  const handleCreateVGPU = (config: any) => {
-    console.log('Creating VGPU with config:', config);
+  const handleCreateVGPU = async (config: any) => {
+    try {
+      const response = await apiRequest("POST", "/api/vgpus", config);
+      if (response.ok) {
+        // Refetch data after successful operation
+        queryClient.invalidateQueries({ queryKey: ["/api/vgpus"] });
+      }
+    } catch (error) {
+      console.error('Failed to create VGPU:', error);
+    }
   };
 
   const handleExportLogs = () => {
@@ -146,16 +169,16 @@ export default function Dashboard() {
       </div>
 
       <SystemMetrics
-        totalCores={64}
-        activeCores={47}
-        totalMemory={128}
-        usedMemory={89}
-        activeVGPUs={activeVGPUs}
-        totalVGPUs={vgpus.length}
-        runningJobs={runningJobs}
-        queuedJobs={queuedJobs}
-        throughput={1847}
-        systemLoad={73}
+        totalCores={systemStatus?.hostCapacity?.totalCores || 0}
+        activeCores={systemStatus?.hostCapacity?.totalCores - (systemStatus?.hostCapacity?.availableCores || 0) || 0}
+        totalMemory={systemStatus?.hostCapacity?.totalMemory || 0}
+        usedMemory={(systemStatus?.hostCapacity?.totalMemory || 0) - (systemStatus?.hostCapacity?.availableMemory || 0)}
+        activeVGPUs={systemStatus?.activeVGPUs || 0}
+        totalVGPUs={systemStatus?.totalVGPUs || 0}
+        runningJobs={systemStatus?.runningJobs || 0}
+        queuedJobs={systemStatus?.queuedJobs || 0}
+        throughput={systemStatus?.throughput || 0}
+        systemLoad={systemStatus?.systemLoad || 0}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -175,7 +198,15 @@ export default function Dashboard() {
               {vgpus.map((vgpu) => (
                 <VirtualGPUCard
                   key={vgpu.id}
-                  {...vgpu}
+                  id={vgpu.id}
+                  name={vgpu.name}
+                  cores={vgpu.cores}
+                  utilization={vgpu.utilization || 0}
+                  status={vgpu.status}
+                  memory={{
+                    used: vgpu.memoryUsed || 0,
+                    total: vgpu.memory || 0
+                  }}
                   onToggle={handleToggleVGPU}
                   onConfigure={handleConfigureVGPU}
                 />
@@ -189,7 +220,13 @@ export default function Dashboard() {
               {jobs.slice(0, 3).map((job) => (
                 <ComputeJobCard
                   key={job.id}
-                  {...job}
+                  id={job.id}
+                  name={job.name}
+                  status={job.status}
+                  progress={job.progress || 0}
+                  duration={job.duration ? formatDuration(job.duration) : "00:00"}
+                  vgpuId={job.vgpuId || "unassigned"}
+                  priority={job.priority}
                   onAction={handleJobAction}
                 />
               ))}
@@ -199,8 +236,8 @@ export default function Dashboard() {
 
         <div className="space-y-6">
           <ResourceAllocation
-            availableCores={17}
-            availableMemory={39}
+            availableCores={systemStatus?.hostCapacity?.availableCores || 0}
+            availableMemory={systemStatus?.hostCapacity?.availableMemory || 0}
             onCreateVGPU={handleCreateVGPU}
           />
 

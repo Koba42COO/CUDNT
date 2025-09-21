@@ -1,0 +1,4 @@
+# CUDNT Python Engine Requirements
+numpy>=1.21.0
+psutil>=5.8.0
+websockets>=10.0

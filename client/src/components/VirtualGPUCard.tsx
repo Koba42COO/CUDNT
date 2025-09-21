@@ -38,7 +38,7 @@ export default function VirtualGPUCard({
     }
   };
 
-  const memoryPercent = (memory.used / memory.total) * 100;
+  const memoryPercent = memory.total > 0 ? (memory.used / memory.total) * 100 : 0;
 
   return (
     <Card className="hover-elevate" data-testid={`card-virtual-gpu-${id}`}>

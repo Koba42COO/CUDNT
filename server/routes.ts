@@ -418,6 +418,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // System Status and Monitoring API
+
+  // GET /api/system/status - Get comprehensive system status
+  app.get("/api/system/status", async (req, res) => {
+    try {
+      const systemStatus = await storage.getSystemStatus();
+      res.json(systemStatus);
+    } catch (error) {
+      console.error("Error fetching system status:", error);
+      res.status(500).json({ error: "Failed to fetch system status" });
+    }
+  });
+
+  // GET /api/logs - Get system logs
+  app.get("/api/logs", async (req, res) => {
+    try {
+      const logs = await storage.getSystemLogs();
+      res.json(logs);
+    } catch (error) {
+      console.error("Error fetching logs:", error);
+      res.status(500).json({ error: "Failed to fetch system logs" });
+    }
+  });
+
   // Host Resources Management API
 
   // GET /api/host-resources - Get host resource information
