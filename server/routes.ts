@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
 import { 
   insertVirtualGPUSchema,
@@ -450,6 +451,343 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   const httpServer = createServer(app);
+
+  // WebSocket Real-Time Monitoring Setup
+  const wss = new WebSocketServer({ server: httpServer });
+  
+  // Store active WebSocket connections with subscription state
+  const activeConnections = new Map<WebSocket, {
+    subscriptions: Set<string>;
+    lastPong: number;
+  }>();
+  
+  wss.on('connection', (ws) => {
+    console.log('New WebSocket connection established');
+    
+    // Initialize connection with default subscriptions
+    activeConnections.set(ws, {
+      subscriptions: new Set(['system-metrics', 'job-updates']), // Default subscriptions
+      lastPong: Date.now()
+    });
+    
+    // Send initial system status
+    sendSystemUpdate(ws);
+    
+    // Handle incoming WebSocket messages
+    ws.on('message', (message) => {
+      try {
+        const data = JSON.parse(message.toString());
+        handleWebSocketMessage(ws, data);
+      } catch (error) {
+        console.error('Error parsing WebSocket message:', error);
+        ws.send(JSON.stringify({ 
+          type: 'error', 
+          message: 'Invalid message format' 
+        }));
+      }
+    });
+    
+    // Handle pong responses for heartbeat
+    ws.on('pong', () => {
+      const connData = activeConnections.get(ws);
+      if (connData) {
+        connData.lastPong = Date.now();
+      }
+    });
+    
+    // Clean up on connection close
+    ws.on('close', () => {
+      console.log('WebSocket connection closed');
+      activeConnections.delete(ws);
+    });
+    
+    // Handle connection errors
+    ws.on('error', (error) => {
+      console.error('WebSocket error:', error);
+      activeConnections.delete(ws);
+    });
+  });
+  
+  // WebSocket message handlers
+  function handleWebSocketMessage(ws: WebSocket, data: any) {
+    const connData = activeConnections.get(ws);
+    if (!connData) return;
+    
+    switch (data.type) {
+      case 'subscribe':
+        if (data.channel && typeof data.channel === 'string') {
+          connData.subscriptions.add(data.channel);
+          // Send initial data for the subscribed channel
+          if (data.channel === 'system-metrics') {
+            sendSystemMetrics(ws);
+          } else if (data.channel === 'job-updates') {
+            sendJobUpdates(ws);
+          } else if (data.channel === 'vgpu-status') {
+            sendVGPUStatus(ws);
+          }
+          ws.send(JSON.stringify({ 
+            type: 'subscription-confirmed', 
+            channel: data.channel 
+          }));
+        }
+        break;
+      case 'unsubscribe':
+        if (data.channel && typeof data.channel === 'string') {
+          connData.subscriptions.delete(data.channel);
+          ws.send(JSON.stringify({ 
+            type: 'subscription-removed', 
+            channel: data.channel 
+          }));
+        }
+        break;
+      case 'ping':
+        ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
+        break;
+      default:
+        ws.send(JSON.stringify({ 
+          type: 'error', 
+          message: `Unknown message type: ${data.type}` 
+        }));
+    }
+  }
+  
+  // Send system status update to a specific client
+  async function sendSystemUpdate(ws: WebSocket) {
+    try {
+      const systemStatus = await storage.getSystemStatus();
+      const vgpus = await storage.getAllVirtualGPUs();
+      const jobs = await storage.getAllComputeJobs();
+      
+      ws.send(JSON.stringify({
+        type: 'system-status',
+        data: {
+          systemStatus,
+          vgpuCount: vgpus.length,
+          jobCount: jobs.length,
+          timestamp: Date.now()
+        }
+      }));
+    } catch (error) {
+      console.error('Error sending system update:', error);
+    }
+  }
+  
+  // Send system metrics to a specific client
+  async function sendSystemMetrics(ws: WebSocket) {
+    try {
+      const systemStatus = await storage.getSystemStatus();
+      
+      ws.send(JSON.stringify({
+        type: 'system-metrics',
+        data: {
+          cpuUtilization: systemStatus.cpuUtilization,
+          memoryUtilization: systemStatus.memoryUtilization,
+          throughput: systemStatus.throughput,
+          systemLoad: systemStatus.systemLoad,
+          hostCapacity: systemStatus.hostCapacity,
+          timestamp: Date.now()
+        }
+      }));
+    } catch (error) {
+      console.error('Error sending system metrics:', error);
+    }
+  }
+  
+  // Send job updates to a specific client
+  async function sendJobUpdates(ws: WebSocket) {
+    try {
+      const runningJobs = await storage.getComputeJobsByStatus('running');
+      const queuedJobs = await storage.getComputeJobsByStatus('queued');
+      const pausedJobs = await storage.getComputeJobsByStatus('paused');
+      
+      ws.send(JSON.stringify({
+        type: 'job-updates',
+        data: {
+          running: runningJobs,
+          queued: queuedJobs,
+          paused: pausedJobs,
+          timestamp: Date.now()
+        }
+      }));
+    } catch (error) {
+      console.error('Error sending job updates:', error);
+    }
+  }
+  
+  // Send VGPU status to a specific client
+  async function sendVGPUStatus(ws: WebSocket) {
+    try {
+      const vgpus = await storage.getAllVirtualGPUs();
+      
+      ws.send(JSON.stringify({
+        type: 'vgpu-status',
+        data: {
+          vgpus,
+          summary: {
+            total: vgpus.length,
+            active: vgpus.filter(v => v.status === 'active').length,
+            idle: vgpus.filter(v => v.status === 'idle').length,
+            disabled: vgpus.filter(v => v.status === 'disabled').length,
+            error: vgpus.filter(v => v.status === 'error').length,
+          },
+          timestamp: Date.now()
+        }
+      }));
+    } catch (error) {
+      console.error('Error sending VGPU status:', error);
+    }
+  }
+  
+  // Broadcast updates to subscribed clients only
+  function broadcastToSubscribed(channel: string, message: any) {
+    const messageStr = JSON.stringify(message);
+    activeConnections.forEach((connData, ws) => {
+      if (ws.readyState === WebSocket.OPEN && connData.subscriptions.has(channel)) {
+        ws.send(messageStr);
+      }
+    });
+  }
+  
+  // Broadcast to all connected clients (for critical updates)
+  function broadcastToAll(message: any) {
+    const messageStr = JSON.stringify(message);
+    activeConnections.forEach((connData, ws) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(messageStr);
+      }
+    });
+  }
+  
+  // Real-time update intervals (guard against duplicate intervals in dev HMR)
+  if (!global.wsIntervalsInitialized) {
+    global.wsIntervalsInitialized = true;
+    
+    setInterval(async () => {
+      try {
+        const systemStatus = await storage.getSystemStatus();
+        broadcastToSubscribed('system-metrics', {
+          type: 'system-metrics-update',
+          data: {
+            cpuUtilization: systemStatus.cpuUtilization,
+            memoryUtilization: systemStatus.memoryUtilization,
+            throughput: systemStatus.throughput,
+            systemLoad: systemStatus.systemLoad,
+            hostCapacity: systemStatus.hostCapacity, // Include for consistency
+            timestamp: Date.now()
+          }
+        });
+      } catch (error) {
+        console.error('Error broadcasting system metrics:', error);
+      }
+    }, 5000); // Update every 5 seconds
+  
+    setInterval(async () => {
+      try {
+        const runningJobs = await storage.getComputeJobsByStatus('running');
+        const queuedJobs = await storage.getComputeJobsByStatus('queued');
+        const pausedJobs = await storage.getComputeJobsByStatus('paused');
+        
+        broadcastToSubscribed('job-updates', {
+          type: 'job-progress-update',
+          data: {
+            running: runningJobs,
+            queued: queuedJobs,
+            paused: pausedJobs,
+            summary: {
+              totalRunning: runningJobs.length,
+              totalQueued: queuedJobs.length,
+              totalPaused: pausedJobs.length
+            },
+            timestamp: Date.now()
+          }
+        });
+      } catch (error) {
+        console.error('Error broadcasting job updates:', error);
+      }
+    }, 2000); // Update every 2 seconds for job progress
+    
+    // Add VGPU status periodic updates
+    setInterval(async () => {
+      try {
+        const vgpus = await storage.getAllVirtualGPUs();
+        
+        broadcastToSubscribed('vgpu-status', {
+          type: 'vgpu-status-update',
+          data: {
+            vgpus,
+            summary: {
+              total: vgpus.length,
+              active: vgpus.filter(v => v.status === 'active').length,
+              idle: vgpus.filter(v => v.status === 'idle').length,
+              disabled: vgpus.filter(v => v.status === 'disabled').length,
+              error: vgpus.filter(v => v.status === 'error').length,
+            },
+            timestamp: Date.now()
+          }
+        });
+      } catch (error) {
+        console.error('Error broadcasting VGPU status:', error);
+      }
+    }, 7000); // Update every 7 seconds for VGPU status
+    
+    // Server-side heartbeat to detect stale connections
+    setInterval(() => {
+      const now = Date.now();
+      const staleThreshold = 60000; // 60 seconds
+      
+      activeConnections.forEach((connData, ws) => {
+        if (now - connData.lastPong > staleThreshold) {
+          console.log('Terminating stale WebSocket connection');
+          ws.terminate();
+          activeConnections.delete(ws);
+        } else if (ws.readyState === WebSocket.OPEN) {
+          ws.ping();
+        }
+      });
+    }, 30000); // Heartbeat every 30 seconds
+  }
+  
+  // Export broadcast functions for use in other parts of the application
+  (httpServer as any).broadcast = broadcastToAll;
+  (httpServer as any).broadcastToSubscribed = broadcastToSubscribed;
+  
+  // Helper function to broadcast VGPU changes (can be called from API endpoints)
+  (httpServer as any).broadcastVGPUChange = async (vgpuId: string, action: string) => {
+    try {
+      const vgpu = await storage.getVirtualGPU(vgpuId);
+      if (vgpu) {
+        broadcastToSubscribed('vgpu-status', {
+          type: 'vgpu-change',
+          data: {
+            vgpu,
+            action, // 'created', 'updated', 'started', 'stopped', 'deleted'
+            timestamp: Date.now()
+          }
+        });
+      }
+    } catch (error) {
+      console.error('Error broadcasting VGPU change:', error);
+    }
+  };
+  
+  // Helper function to broadcast job changes
+  (httpServer as any).broadcastJobChange = async (jobId: string, action: string) => {
+    try {
+      const job = await storage.getComputeJob(jobId);
+      if (job) {
+        broadcastToSubscribed('job-updates', {
+          type: 'job-change',
+          data: {
+            job,
+            action, // 'created', 'started', 'paused', 'resumed', 'cancelled', 'completed'
+            timestamp: Date.now()
+          }
+        });
+      }
+    } catch (error) {
+      console.error('Error broadcasting job change:', error);
+    }
+  };
 
   return httpServer;
 }
