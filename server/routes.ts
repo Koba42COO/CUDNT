@@ -1,6 +1,11 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
+
+// Extend global type to include WebSocket interval flag
+declare global {
+  var wsIntervalsInitialized: boolean | undefined;
+}
 import { storage } from "./storage";
 import { 
   insertVirtualGPUSchema,
@@ -477,7 +482,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
 
   // WebSocket Real-Time Monitoring Setup
-  const wss = new WebSocketServer({ server: httpServer });
+  const wss = new WebSocketServer({ 
+    server: httpServer,
+    path: '/ws' // Use specific path to avoid conflict with Vite HMR
+  });
   
   // Store active WebSocket connections with subscription state
   const activeConnections = new Map<WebSocket, {
