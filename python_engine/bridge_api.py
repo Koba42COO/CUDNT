@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Any, Callable
 from dataclasses import dataclass, asdict
 from .vgpu_engine import VirtualGPUEngine, ComputeTask, VGPUStatus
 from .cudnt_operations import CUDNTOperations
+from .wallace_transform import WallaceEngine
 import numpy as np
 
 # Configure logging
@@ -45,6 +46,9 @@ class CUDNTBridge:
         self.vgpus: Dict[str, VirtualGPUEngine] = {}
         self.vgpu_configs: Dict[str, Dict[str, Any]] = {}
         self.vgpu_lock = threading.Lock()  # Thread safety
+        
+        # Wallace Transform engine
+        self.wallace_engine = WallaceEngine(dimension=64)
         
         # Communication
         self.websocket: Optional[websockets.WebSocketServerProtocol] = None
