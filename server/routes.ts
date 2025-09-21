@@ -4,7 +4,9 @@ import { storage } from "./storage";
 import { 
   insertVirtualGPUSchema,
   updateVirtualGPUSchema,
-  insertHostResourcesSchema
+  insertHostResourcesSchema,
+  insertComputeJobSchema,
+  updateComputeJobSchema
 } from "../shared/schema";
 import { ZodError, z } from "zod";
 
@@ -12,6 +14,12 @@ import { ZodError, z } from "zod";
 const vgpuQuerySchema = z.object({
   status: z.enum(["active", "idle", "error", "disabled"]).optional(),
   priority: z.enum(["high", "medium", "low"]).optional(),
+});
+
+const jobQuerySchema = z.object({
+  status: z.enum(["queued", "running", "paused", "completed", "failed", "cancelled"]).optional(),
+  priority: z.enum(["high", "medium", "low"]).optional(),
+  vgpuId: z.string().optional(),
 });
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -155,6 +163,257 @@ export async function registerRoutes(app: Express): Promise<Server> {
       } else {
         res.status(500).json({ error: error.message || "Failed to stop virtual GPU" });
       }
+    }
+  });
+
+  // Compute Job Scheduler API
+
+  // GET /api/jobs - List all compute jobs with optional filtering
+  app.get("/api/jobs", async (req, res) => {
+    try {
+      // Validate query parameters
+      const validatedQuery = jobQuerySchema.parse(req.query);
+      
+      let jobs;
+      if (validatedQuery.status) {
+        jobs = await storage.getComputeJobsByStatus(validatedQuery.status);
+      } else if (validatedQuery.vgpuId) {
+        jobs = await storage.getComputeJobsByVGPU(validatedQuery.vgpuId);
+      } else {
+        jobs = await storage.getAllComputeJobs();
+      }
+      
+      // Filter by priority if specified
+      if (validatedQuery.priority) {
+        jobs = jobs.filter(job => job.priority === validatedQuery.priority);
+      }
+      
+      res.json(jobs);
+    } catch (error: any) {
+      console.error("Error fetching jobs:", error);
+      if (error instanceof ZodError) {
+        res.status(400).json({ error: "Invalid query parameters", details: error.errors });
+      } else {
+        res.status(500).json({ error: "Failed to fetch compute jobs" });
+      }
+    }
+  });
+
+  // GET /api/jobs/:id - Get compute job details
+  app.get("/api/jobs/:id", async (req, res) => {
+    try {
+      const job = await storage.getComputeJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(job);
+    } catch (error) {
+      console.error("Error fetching job:", error);
+      res.status(500).json({ error: "Failed to fetch compute job" });
+    }
+  });
+
+  // POST /api/jobs - Submit/create new compute job
+  app.post("/api/jobs", async (req, res) => {
+    try {
+      const validatedData = insertComputeJobSchema.parse(req.body);
+      const newJob = await storage.createComputeJob(validatedData);
+      res.status(201).json(newJob);
+    } catch (error: any) {
+      console.error("Error creating job:", error);
+      if (error instanceof ZodError) {
+        res.status(400).json({ error: "Invalid request data", details: error.errors });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to create compute job" });
+      }
+    }
+  });
+
+  // PUT /api/jobs/:id - Update compute job
+  app.put("/api/jobs/:id", async (req, res) => {
+    try {
+      const validatedData = updateComputeJobSchema.parse(req.body);
+      const updatedJob = await storage.updateComputeJob(req.params.id, validatedData);
+      if (!updatedJob) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(updatedJob);
+    } catch (error: any) {
+      console.error("Error updating job:", error);
+      if (error instanceof ZodError) {
+        res.status(400).json({ error: "Invalid request data", details: error.errors });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to update compute job" });
+      }
+    }
+  });
+
+  // DELETE /api/jobs/:id - Delete compute job
+  app.delete("/api/jobs/:id", async (req, res) => {
+    try {
+      // Safety check: only allow deletion of queued, completed, failed, or cancelled jobs
+      const job = await storage.getComputeJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      
+      if (job.status === "running" || job.status === "paused") {
+        return res.status(409).json({ 
+          error: `Cannot delete job '${job.name}': status is '${job.status}', must stop or cancel job first` 
+        });
+      }
+      
+      const deleted = await storage.deleteComputeJob(req.params.id);
+      if (!deleted) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.status(204).send();
+    } catch (error: any) {
+      console.error("Error deleting job:", error);
+      res.status(500).json({ error: error.message || "Failed to delete compute job" });
+    }
+  });
+
+  // POST /api/jobs/:id/start - Start compute job
+  app.post("/api/jobs/:id/start", async (req, res) => {
+    try {
+      const job = await storage.startJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(job);
+    } catch (error: any) {
+      console.error("Error starting job:", error);
+      if (error.message.includes("not in queued") || error.message.includes("already running")) {
+        res.status(409).json({ error: error.message });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to start compute job" });
+      }
+    }
+  });
+
+  // POST /api/jobs/:id/pause - Pause compute job
+  app.post("/api/jobs/:id/pause", async (req, res) => {
+    try {
+      const job = await storage.pauseJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(job);
+    } catch (error: any) {
+      console.error("Error pausing job:", error);
+      if (error.message.includes("not running") || error.message.includes("already paused")) {
+        res.status(409).json({ error: error.message });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to pause compute job" });
+      }
+    }
+  });
+
+  // POST /api/jobs/:id/resume - Resume paused compute job
+  app.post("/api/jobs/:id/resume", async (req, res) => {
+    try {
+      const job = await storage.resumeJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(job);
+    } catch (error: any) {
+      console.error("Error resuming job:", error);
+      if (error.message.includes("not paused") || error.message.includes("already running")) {
+        res.status(409).json({ error: error.message });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to resume compute job" });
+      }
+    }
+  });
+
+  // POST /api/jobs/:id/cancel - Cancel compute job
+  app.post("/api/jobs/:id/cancel", async (req, res) => {
+    try {
+      const job = await storage.cancelJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(job);
+    } catch (error: any) {
+      console.error("Error cancelling job:", error);
+      if (error.message.includes("already completed") || error.message.includes("already cancelled")) {
+        res.status(409).json({ error: error.message });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to cancel compute job" });
+      }
+    }
+  });
+
+  // POST /api/jobs/:id/complete - Mark compute job as complete
+  app.post("/api/jobs/:id/complete", async (req, res) => {
+    try {
+      const job = await storage.completeJob(req.params.id);
+      if (!job) {
+        return res.status(404).json({ error: "Compute job not found" });
+      }
+      res.json(job);
+    } catch (error: any) {
+      console.error("Error completing job:", error);
+      if (error.message.includes("not running") || error.message.includes("already completed")) {
+        res.status(409).json({ error: error.message });
+      } else {
+        res.status(500).json({ error: error.message || "Failed to complete compute job" });
+      }
+    }
+  });
+
+  // POST /api/scheduler/schedule - Schedule next job
+  app.post("/api/scheduler/schedule", async (req, res) => {
+    try {
+      const scheduledJob = await storage.scheduleNextJob();
+      if (!scheduledJob) {
+        return res.status(200).json({ message: "No jobs available to schedule" });
+      }
+      res.json(scheduledJob);
+    } catch (error: any) {
+      console.error("Error scheduling job:", error);
+      res.status(500).json({ error: error.message || "Failed to schedule next job" });
+    }
+  });
+
+  // GET /api/jobs/queue - Get queue status
+  app.get("/api/jobs/queue", async (req, res) => {
+    try {
+      const queuedJobs = await storage.getComputeJobsByStatus("queued");
+      const runningJobs = await storage.getComputeJobsByStatus("running");
+      const pausedJobs = await storage.getComputeJobsByStatus("paused");
+      
+      res.json({
+        queued: queuedJobs,
+        running: runningJobs,
+        paused: pausedJobs,
+        queueStats: {
+          totalQueued: queuedJobs.length,
+          totalRunning: runningJobs.length,
+          totalPaused: pausedJobs.length,
+          priorityBreakdown: {
+            high: queuedJobs.filter(j => j.priority === "high").length,
+            medium: queuedJobs.filter(j => j.priority === "medium").length,
+            low: queuedJobs.filter(j => j.priority === "low").length,
+          }
+        }
+      });
+    } catch (error) {
+      console.error("Error fetching queue status:", error);
+      res.status(500).json({ error: "Failed to fetch queue status" });
+    }
+  });
+
+  // GET /api/jobs/by-vgpu/:vgpuId - Get jobs for specific VGPU
+  app.get("/api/jobs/by-vgpu/:vgpuId", async (req, res) => {
+    try {
+      const jobs = await storage.getComputeJobsByVGPU(req.params.vgpuId);
+      res.json(jobs);
+    } catch (error) {
+      console.error("Error fetching jobs by VGPU:", error);
+      res.status(500).json({ error: "Failed to fetch jobs for VGPU" });
     }
   });
 
