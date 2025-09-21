@@ -212,8 +212,12 @@ class ExactPrimeAlignedComputing:
         Generate Prime-Aligned Computing metrics WITHOUT altering computation results
         This produces side-channel metrics only and maintains numerical correctness
         """
-        rows, cols = input_matrix.shape
-        matrix_size = max(rows, cols)
+        # Handle both 1D and 2D arrays
+        if input_matrix.ndim == 1:
+            matrix_size = len(input_matrix)
+        else:
+            rows, cols = input_matrix.shape
+            matrix_size = max(rows, cols)
         
         # Calculate computational parameters using exact formulas (metrics only)
         computational_intent = self.calculate_computational_intent(matrix_size)
