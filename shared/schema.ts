@@ -87,6 +87,8 @@ export const updateVirtualGPUSchema = createInsertSchema(virtualGPUs).omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+  utilization: true, // System-managed field
+  memoryUsed: true,  // System-managed field
 }).partial();
 
 export const insertComputeJobSchema = createInsertSchema(computeJobs).omit({

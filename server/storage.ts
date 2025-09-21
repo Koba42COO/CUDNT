@@ -26,10 +26,12 @@ export interface IStorage {
   
   // Virtual GPU Management
   getVirtualGPU(id: string): Promise<VirtualGPUResponse | undefined>;
-  getAllVirtualGPUs(): Promise<VirtualGPUResponse[]>;
+  getAllVirtualGPUs(status?: string, priority?: string): Promise<VirtualGPUResponse[]>;
   createVirtualGPU(vgpu: InsertVirtualGPU): Promise<VirtualGPUResponse>;
   updateVirtualGPU(id: string, updates: UpdateVirtualGPU): Promise<VirtualGPUResponse | undefined>;
   deleteVirtualGPU(id: string): Promise<boolean>;
+  startVirtualGPU(id: string): Promise<VirtualGPUResponse | undefined>;
+  stopVirtualGPU(id: string): Promise<VirtualGPUResponse | undefined>;
   validateVirtualGPUCapacity(cores: number, memory: number, excludeId?: string): Promise<boolean>;
   
   // Compute Job Management
@@ -238,8 +240,20 @@ export class MemStorage implements IStorage {
     return vgpu ? this.toVirtualGPUResponse(vgpu) : undefined;
   }
 
-  async getAllVirtualGPUs(): Promise<VirtualGPUResponse[]> {
-    return Array.from(this.virtualGPUs.values()).map(vgpu => this.toVirtualGPUResponse(vgpu));
+  async getAllVirtualGPUs(status?: string, priority?: string): Promise<VirtualGPUResponse[]> {
+    let vgpus = Array.from(this.virtualGPUs.values());
+    
+    // Filter by status if provided
+    if (status) {
+      vgpus = vgpus.filter(vgpu => vgpu.status === status);
+    }
+    
+    // Filter by priority if provided
+    if (priority) {
+      vgpus = vgpus.filter(vgpu => vgpu.priority === priority);
+    }
+    
+    return vgpus.map(vgpu => this.toVirtualGPUResponse(vgpu));
   }
 
   async validateVirtualGPUCapacity(cores: number, memory: number, excludeId?: string): Promise<boolean> {
@@ -921,6 +935,81 @@ export class MemStorage implements IStorage {
         availableMemory: this.hostResources.availableMemory,
       },
     };
+  }
+  
+  // VGPU Lifecycle Methods
+  async startVirtualGPU(id: string): Promise<VirtualGPUResponse | undefined> {
+    const vgpu = this.virtualGPUs.get(id);
+    if (!vgpu) return undefined;
+    
+    // Validate VGPU is not already enabled (idle means enabled and ready)
+    if (vgpu.status === "idle") {
+      // Already enabled, no-op
+      return this.toVirtualGPUResponse(vgpu);
+    }
+    
+    if (vgpu.status !== "disabled") {
+      throw new Error(`Virtual GPU '${vgpu.name}' cannot be started from status '${vgpu.status}'`);
+    }
+    
+    // Check if there are any running jobs that would prevent starting
+    const runningJobs = Array.from(this.computeJobs.values())
+      .filter(job => job.vgpuId === id && job.status === "running");
+    
+    if (runningJobs.length > 0) {
+      throw new Error(`Cannot start VGPU '${vgpu.name}': has running jobs`);
+    }
+    
+    // Update VGPU status to idle (enabled and ready for jobs)
+    vgpu.status = "idle";
+    vgpu.updatedAt = new Date();
+    this.virtualGPUs.set(id, vgpu);
+    
+    await this.addSystemLog({
+      level: "info",
+      source: "VGPULifecycle",
+      message: `Virtual GPU '${vgpu.name}' enabled`,
+    }, id);
+    
+    return this.toVirtualGPUResponse(vgpu);
+  }
+  
+  async stopVirtualGPU(id: string): Promise<VirtualGPUResponse | undefined> {
+    const vgpu = this.virtualGPUs.get(id);
+    if (!vgpu) return undefined;
+    
+    // Validate VGPU is not already disabled
+    if (vgpu.status === "disabled") {
+      // Already disabled, no-op
+      return this.toVirtualGPUResponse(vgpu);
+    }
+    
+    if (vgpu.status !== "idle") {
+      throw new Error(`Virtual GPU '${vgpu.name}' cannot be stopped from status '${vgpu.status}'`);
+    }
+    
+    // Check if there are any running jobs that would prevent stopping
+    const runningJobs = Array.from(this.computeJobs.values())
+      .filter(job => job.vgpuId === id && job.status === "running");
+    
+    if (runningJobs.length > 0) {
+      throw new Error(`Cannot stop VGPU '${vgpu.name}': has ${runningJobs.length} running jobs`);
+    }
+    
+    // Update VGPU status to disabled
+    vgpu.status = "disabled";
+    vgpu.utilization = 0;
+    vgpu.memoryUsed = 0; // Reset both utilization and memory for consistency
+    vgpu.updatedAt = new Date();
+    this.virtualGPUs.set(id, vgpu);
+    
+    await this.addSystemLog({
+      level: "info",
+      source: "VGPULifecycle",
+      message: `Virtual GPU '${vgpu.name}' disabled`,
+    }, id);
+    
+    return this.toVirtualGPUResponse(vgpu);
   }
 }
 
