@@ -24,8 +24,15 @@ class CUDNTOperations:
         self.num_cores = num_cores or mp.cpu_count()
         self.chunk_size_multiplier = 4  # Optimize for CPU cache
         
-        # Initialize Exact Prime-Aligned Computing engine with high precision
-        self.pac = ExactPrimeAlignedComputing(num_cores)
+        # Initialize Dual PAC system (True PAC + Accurate)
+        try:
+            from .dual_pac_operations import DualPACOperations
+            self.dual_pac = DualPACOperations(num_cores)
+            self.pac_mode = "accurate"  # Default to accurate mode
+        except ImportError:
+            # Fallback to single PAC implementation
+            self.pac = ExactPrimeAlignedComputing(num_cores)
+            self.dual_pac = None
         self.wallace = HighPrecisionWallaceTransform()
         
         # Exact mathematical constants from research (high precision)
@@ -52,10 +59,15 @@ class CUDNTOperations:
         
         self.operation_count += 1
         
-        # Apply PAC optimization for larger vectors
+        # Apply PAC optimization using dual system
         if self.use_pac_optimization and len(a) >= 1000:
             try:
-                result, pac_metrics = self.pac.enhanced_vector_operation(a, b, "add")
+                if self.dual_pac:
+                    # Use dual PAC system with current mode
+                    result, pac_metrics = self.dual_pac.vector_add(a, b, self.pac_mode)
+                else:
+                    # Fallback to single PAC implementation
+                    result, pac_metrics = self.pac.enhanced_vector_operation(a, b, "add")
                 
                 # Track PAC metrics
                 self.pac_metrics_history.append(pac_metrics)
@@ -123,8 +135,12 @@ class CUDNTOperations:
         # Apply exact PAC optimization for matrices
         if self.use_pac_optimization and (a.shape[0] >= 100 or b.shape[1] >= 100):
             try:
-                # Use exact enhanced matrix multiplication with O(n^1.44) complexity
-                result, pac_metrics = self.pac.enhanced_matrix_multiply(a, b)
+                if self.dual_pac:
+                    # Use dual PAC system with current mode
+                    result, pac_metrics = self.dual_pac.matrix_multiply(a, b, self.pac_mode)
+                else:
+                    # Fallback to single PAC implementation
+                    result, pac_metrics = self.pac.enhanced_matrix_multiply(a, b)
                 
                 # Track PAC metrics
                 self.pac_metrics_history.append(pac_metrics)
@@ -472,7 +488,12 @@ class CUDNTOperations:
         Analyze data for mathematical patterns using Prime-Aligned Computing
         Detects prime patterns, Wallace Transform resonance, and consciousness emergence
         """
-        return self.pac.wallace.transform(data)
+        if self.dual_pac:
+            # Use Wallace transform from dual PAC system
+            return self.wallace.transform(data)
+        else:
+            # Fallback to single PAC implementation
+            return self.pac.wallace.transform(data)
     
     def optimize_throughput(self, target_consciousness: float = 8.5) -> Dict[str, Any]:
         """
@@ -517,15 +538,41 @@ class CUDNTOperations:
         
     def get_wallace_transform_summary(self) -> Dict[str, Any]:
         """Get summary of Wallace Transform performance across all operations"""
-        pac_summary = self.pac.get_performance_summary()
+        if self.dual_pac:
+            pac_summary = self.dual_pac.accurate_pac.get_performance_summary()
+            current_mode = self.pac_mode
+        else:
+            pac_summary = self.pac.get_performance_summary()
+            current_mode = "accurate"
         
         return {
             "wallace_transform_active": self.use_pac_optimization,
+            "current_mode": current_mode,
             "total_pac_operations": pac_summary["total_operations"],
             "consciousness_level_average": pac_summary["average_consciousness"],
-            "theoretical_max_speedup": 269.3,
             "achieved_speedup": pac_summary["average_speedup"],
-            "complexity_reduction": f"O(n²) → O(n^{self.reduction_exponent:.3f})",
-            "mathematical_framework": "Prime-Aligned Computing with Wallace Transform",
+            "mathematical_framework": "Dual PAC: True PAC (performance) + Accurate (NumPy-exact)",
             "research_validation": "Bradley Wallace - Complete Technical Disclosure"
         }
+    
+    def set_pac_mode(self, mode: str) -> str:
+        """
+        Switch between PAC modes:
+        - 'accurate': NumPy-exact operations (traditional linear algebra)
+        - 'true_pac': Bradley's PAC transformations (performance optimized)
+        """
+        if mode not in ["accurate", "true_pac"]:
+            raise ValueError("Mode must be 'accurate' or 'true_pac'")
+        
+        if self.dual_pac:
+            self.pac_mode = mode
+            return f"PAC mode set to: {mode}"
+        else:
+            return "Dual PAC not available, using accurate mode only"
+    
+    def compare_pac_modes(self, matrix_size: int = 64) -> Dict[str, Any]:
+        """Compare True PAC vs Accurate modes performance"""
+        if not self.dual_pac:
+            return {"error": "Dual PAC not available"}
+        
+        return self.dual_pac.get_performance_comparison(matrix_size, iterations=3)

@@ -76,7 +76,7 @@ class HighPrecisionWallaceTransform:
             return np.array(results).reshape(x.shape)
         else:
             result = self._transform_single_value(complex(x), alpha)
-            return float(result.real)
+            return np.array([float(result.real)])
     
     def _transform_single_value(self, x: complex, alpha: mpmath.mpf) -> mpmath.mpc:
         """
