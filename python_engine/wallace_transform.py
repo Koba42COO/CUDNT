@@ -181,6 +181,17 @@ class WallaceTransform:
         # Map problem to high-dimensional lattice
         lattice = self.palindromic_embedding(problem_data.tolist())
         
+        # Ensure lattice matches expected dimension
+        if len(lattice) != self.dimension:
+            # Resize to match dimension
+            if len(lattice) < self.dimension:
+                # Pad with zeros
+                padding = np.zeros(self.dimension - len(lattice))
+                lattice = np.concatenate([lattice, padding])
+            else:
+                # Truncate to target dimension
+                lattice = lattice[:self.dimension]
+        
         best_solution = None
         best_score = float('inf')
         convergence_history = []

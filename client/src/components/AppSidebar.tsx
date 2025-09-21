@@ -17,7 +17,8 @@ import {
   TrendingUp,
   Zap,
   Home,
-  Database
+  Database,
+  Brain
 } from "lucide-react";
 import { Link, useLocation } from "wouter";
 
@@ -51,6 +52,11 @@ const menuItems = [
     title: "System Logs",
     url: "/logs",
     icon: FileText,
+  },
+  {
+    title: "Wallace Transform",
+    url: "/wallace",
+    icon: Brain,
   },
 ];
 

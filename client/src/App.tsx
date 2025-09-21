@@ -8,6 +8,7 @@ import { AppSidebar } from "@/components/AppSidebar";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import Dashboard from "@/pages/Dashboard";
+import WallaceTransform from "@/pages/WallaceTransform";
 import NotFound from "@/pages/not-found";
 
 function Router() {
@@ -21,6 +22,7 @@ function Router() {
       <Route path="/logs" component={Dashboard} />
       <Route path="/status" component={Dashboard} />
       <Route path="/bridge" component={Dashboard} />
+      <Route path="/wallace" component={WallaceTransform} />
       <Route component={NotFound} />
     </Switch>
   );
