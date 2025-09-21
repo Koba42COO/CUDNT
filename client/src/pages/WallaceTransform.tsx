@@ -59,11 +59,10 @@ export default function WallaceTransform() {
 
   // API mutations
   const transformMutation = useMutation({
-    mutationFn: async (data: { data: number[]; dimension: number }) => 
-      apiRequest("/api/wallace/transform", {
-        method: "POST",
-        body: JSON.stringify(data)
-      }),
+    mutationFn: async (data: { data: number[]; dimension: number }): Promise<WallaceTransformResult> => {
+      const response = await apiRequest("POST", "/api/wallace/transform", data);
+      return await response.json();
+    },
     onSuccess: (result: WallaceTransformResult) => {
       setTransformResult(result);
       toast({
@@ -81,11 +80,10 @@ export default function WallaceTransform() {
   });
 
   const zetaMutation = useMutation({
-    mutationFn: async (n_predictions: number) => 
-      apiRequest("/api/wallace/zeta-predict", {
-        method: "POST", 
-        body: JSON.stringify({ n_predictions })
-      }),
+    mutationFn: async (n_predictions: number): Promise<ZetaPredictionResult> => {
+      const response = await apiRequest("POST", "/api/wallace/zeta-predict", { n_predictions });
+      return await response.json();
+    },
     onSuccess: (result: ZetaPredictionResult) => {
       setZetaResult(result);
       toast({
@@ -103,11 +101,10 @@ export default function WallaceTransform() {
   });
 
   const satMutation = useMutation({
-    mutationFn: async (data: { clauses: number[][]; max_iterations: number }) =>
-      apiRequest("/api/wallace/sat-solve", {
-        method: "POST",
-        body: JSON.stringify(data)
-      }),
+    mutationFn: async (data: { clauses: number[][]; max_iterations: number }): Promise<SATSolveResult> => {
+      const response = await apiRequest("POST", "/api/wallace/sat-solve", data);
+      return await response.json();
+    },
     onSuccess: (result: SATSolveResult) => {
       setSatResult(result);
       toast({
