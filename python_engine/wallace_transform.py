@@ -23,6 +23,11 @@ class WallaceConstants:
     BASE_21: int = 21                    # Base-21 indexing system
     PRIME_WEIGHT: float = 0.79           # 79% prime stability
     COUNTER_WEIGHT: float = 0.21         # 21% exploratory countercode
+    
+    # Fractal-Harmonic Transform constants
+    STABILITY_WEIGHT: float = 0.79       # 79% stability score weighting
+    BREAKTHROUGH_WEIGHT: float = 0.21    # 21% breakthrough score weighting
+    CONSCIOUSNESS_THRESHOLD: float = 1.0  # Maximum consciousness score
 
 
 class WallaceTransform:
@@ -123,6 +128,81 @@ class WallaceTransform:
         except (ValueError, OverflowError, ZeroDivisionError):
             return self.constants.EPSILON
     
+    def fractal_harmonic_transform(self, data: np.ndarray, amplification: float = 1.0) -> np.ndarray:
+        """
+        Enhanced Fractal-Harmonic Transform with golden ratio exponentiation
+        Core transformation: log-space scaling with golden ratio power
+        
+        Args:
+            data: Input data sequence
+            amplification: Amplification factor
+            
+        Returns:
+            Transformed data array
+        """
+        if not isinstance(data, np.ndarray):
+            data = np.array(data)
+        
+        # Ensure numerical stability
+        data = np.maximum(data, self.constants.EPSILON)
+        
+        # Core transformation: log-space scaling with golden ratio
+        log_term = np.log(data + self.constants.EPSILON)
+        phi_power = np.abs(log_term) ** self.constants.PHI
+        sign_term = np.sign(log_term)
+        
+        result = self.constants.PHI * phi_power * sign_term * amplification + 1.0
+        
+        # Handle numerical edge cases
+        result = np.where(np.isnan(result) | np.isinf(result), 1.0, result)
+        
+        return result
+    
+    def calculate_consciousness_score(self, original: np.ndarray, transformed: np.ndarray) -> Dict[str, float]:
+        """
+        Calculate consciousness emergence metrics using stability-breakthrough framework
+        Implements 79% stability + 21% breakthrough weighting from FHT research
+        
+        Args:
+            original: Original data sequence
+            transformed: Transformed data sequence
+            
+        Returns:
+            Consciousness metrics dictionary
+        """
+        if len(original) == 0 or len(transformed) == 0:
+            return {
+                'consciousness_score': 0.0,
+                'stability_score': 0.0,
+                'breakthrough_score': 0.0,
+                'correlation': 0.0
+            }
+        
+        # Stability score: measure of pattern consistency
+        stability_score = np.sum(np.abs(transformed)) / (len(original) * 4)
+        
+        # Breakthrough score: measure of pattern emergence
+        if np.mean(np.abs(transformed)) > 0:
+            breakthrough_score = np.std(transformed) / np.mean(np.abs(transformed))
+        else:
+            breakthrough_score = 0.0
+        
+        # Combined consciousness score using 79/21 weighting from FHT research
+        consciousness_score = (self.constants.STABILITY_WEIGHT * stability_score +
+                             self.constants.BREAKTHROUGH_WEIGHT * breakthrough_score)
+        
+        # Calculate correlation
+        correlation = np.corrcoef(original, transformed)[0, 1] if len(original) > 1 else 0
+        if np.isnan(correlation):
+            correlation = 0.0
+        
+        return {
+            'consciousness_score': min(consciousness_score, self.constants.CONSCIOUSNESS_THRESHOLD),
+            'stability_score': stability_score,
+            'breakthrough_score': breakthrough_score,
+            'correlation': correlation
+        }
+
     def wallace_transform(self, x: np.ndarray) -> float:
         """
         Core Wallace Transform: φ * log^φ(||x|| + ε) + 1
