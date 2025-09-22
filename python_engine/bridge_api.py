@@ -12,9 +12,15 @@ import time
 import logging
 from typing import Dict, List, Optional, Any, Callable
 from dataclasses import dataclass, asdict
-from .vgpu_engine import VirtualGPUEngine, ComputeTask, VGPUStatus
-from .cudnt_operations import CUDNTOperations
-from .wallace_transform import WallaceEngine
+try:
+    from .vgpu_engine import VirtualGPUEngine, ComputeTask, VGPUStatus
+    from .cudnt_operations import CUDNTOperations
+    from .wallace_transform import WallaceEngine
+except ImportError:
+    # Fallback for direct execution
+    from vgpu_engine import VirtualGPUEngine, ComputeTask, VGPUStatus
+    from cudnt_operations import CUDNTOperations
+    from wallace_transform import WallaceEngine
 import numpy as np
 
 # Configure logging
@@ -24,9 +30,9 @@ logger = logging.getLogger(__name__)
 @dataclass
 class BridgeConfig:
     backend_host: str = "localhost"
-    backend_port: int = 5000
+    backend_port: int = 3000
     websocket_url: str = None
-    bridge_path: str = "/cudnt-bridge"
+    bridge_path: str = "/ws"
     max_reconnect_attempts: int = 10
     reconnect_delay: float = 5.0
     heartbeat_interval: float = 30.0
@@ -225,16 +231,16 @@ class CUDNTBridge:
             
             # Create compute task
             task = ComputeTask(
-                task_id=job_data["job_id"],
+                task_id=job_data["id"],  # Changed from job_data["job_id"]
                 operation_type=job_data["operation_type"],
                 data=job_data["data"],
                 priority=job_data.get("priority", "medium"),
                 estimated_duration=job_data.get("estimated_duration", 1.0)
             )
-            
+
             # Submit to VGPU
             success = vgpu.submit_task(task)
-            
+
             if success:
                 logger.info(f"Submitted job {task.task_id} to VGPU {vgpu_id}")
                 await self._send_message({
@@ -243,16 +249,46 @@ class CUDNTBridge:
                     "vgpu_id": vgpu_id,
                     "timestamp": time.time()
                 })
+
+                # Start task execution in background
+                asyncio.create_task(self._execute_job(vgpu, task))
             else:
                 await self._send_error(f"Failed to submit job {task.task_id} to VGPU {vgpu_id}")
-            
+
             return success
             
         except Exception as e:
             logger.error(f"Error submitting job: {e}")
             await self._send_error(f"Failed to submit job: {str(e)}")
             return False
-    
+
+    async def _execute_job(self, vgpu: VirtualGPUEngine, task: ComputeTask):
+        """Execute a job and send progress updates"""
+        try:
+            logger.info(f"Starting execution of job {task.task_id}")
+
+            # Execute the task (this will run the real computation)
+            result = await vgpu.execute_task_async(task)
+
+            # Send completion message back to server
+            await self._send_message({
+                "type": "job_completed",
+                "job_id": task.task_id,
+                "result": str(result)[:100] + "..." if len(str(result)) > 100 else str(result),  # Truncate large results
+                "timestamp": time.time()
+            })
+
+            logger.info(f"Job {task.task_id} completed successfully")
+
+        except Exception as e:
+            logger.error(f"Job {task.task_id} failed: {e}")
+            await self._send_message({
+                "type": "job_failed",
+                "job_id": task.task_id,
+                "error": str(e),
+                "timestamp": time.time()
+            })
+
     def get_system_status(self) -> Dict[str, Any]:
         """Get comprehensive system status"""
         total_cores = sum(vgpu.assigned_cores for vgpu in self.vgpus.values())
@@ -283,8 +319,179 @@ class CUDNTBridge:
             "uptime": uptime,
             "vgpu_details": {vgpu_id: vgpu.get_status() for vgpu_id, vgpu in self.vgpus.items()},
             "timestamp": time.time()
-        }\n    \n    async def _connection_loop(self):\n        \"\"\"Maintain WebSocket connection to backend\"\"\"\n        reconnect_attempts = 0\n        \n        while self.is_running and reconnect_attempts < self.config.max_reconnect_attempts:\n            try:\n                logger.info(f\"Connecting to backend at {self.config.websocket_url}...\")\n                \n                async with websockets.connect(self.config.websocket_url) as websocket:\n                    self.websocket = websocket\n                    self.is_connected = True\n                    reconnect_attempts = 0\n                    \n                    logger.info(\"Connected to backend\")\n                    \n                    # Send initial registration\n                    await self._send_message({\n                        \"type\": \"bridge_registration\",\n                        \"bridge_id\": \"cudnt_bridge\",\n                        \"capabilities\": {\n                            \"max_vgpus\": 10,\n                            \"supported_operations\": [\n                                \"vector_add\", \"vector_multiply\", \"matrix_multiply\",\n                                \"convolution\", \"reduce_sum\", \"reduce_max\",\n                                \"monte_carlo\", \"mandelbrot\", \"fft\", \"sort\"\n                            ]\n                        },\n                        \"timestamp\": time.time()\n                    })\n                    \n                    # Listen for messages\n                    async for message in websocket:\n                        await self._handle_message(json.loads(message))\n                        \n            except (websockets.exceptions.ConnectionClosed, \n                   websockets.exceptions.InvalidURI,\n                   ConnectionRefusedError) as e:\n                self.is_connected = False\n                reconnect_attempts += 1\n                \n                logger.warning(f\"Connection failed (attempt {reconnect_attempts}): {e}\")\n                \n                if reconnect_attempts < self.config.max_reconnect_attempts:\n                    await asyncio.sleep(self.config.reconnect_delay)\n                    \n            except Exception as e:\n                logger.error(f\"Unexpected connection error: {e}\")\n                self.is_connected = False\n                break\n        \n        if reconnect_attempts >= self.config.max_reconnect_attempts:\n            logger.error(\"Max reconnection attempts reached. Giving up.\")\n    \n    async def _handle_message(self, message: Dict[str, Any]):\n        \"\"\"Handle incoming messages from backend\"\"\"\n        try:\n            msg_type = message.get(\"type\")\n            \n            if msg_type == \"create_vgpu\":\n                await self.create_vgpu(message[\"vgpu_id\"], message[\"config\"])\n            elif msg_type == \"start_vgpu\":\n                await self.start_vgpu(message[\"vgpu_id\"])\n            elif msg_type == \"stop_vgpu\":\n                await self.stop_vgpu(message[\"vgpu_id\"])\n            elif msg_type == \"delete_vgpu\":\n                await self.delete_vgpu(message[\"vgpu_id\"])\n            elif msg_type == \"submit_job\":\n                await self.submit_job(message[\"job_data\"])\n            elif msg_type == \"get_status\":\n                status = self.get_system_status()\n                await self._send_message({\n                    \"type\": \"status_response\",\n                    \"data\": status,\n                    \"request_id\": message.get(\"request_id\")\n                })\n            elif msg_type == \"ping\":\n                await self._send_message({\"type\": \"pong\", \"timestamp\": time.time()})\n            else:\n                logger.warning(f\"Unknown message type: {msg_type}\")\n                \n        except Exception as e:\n            logger.error(f\"Error handling message: {e}\")\n            await self._send_error(f\"Message handling error: {str(e)}\")\n    \n    async def _send_message(self, message: Dict[str, Any]):\n        \"\"\"Send message to backend\"\"\"\n        if self.websocket and self.is_connected:\n            try:\n                await self.websocket.send(json.dumps(message))\n            except Exception as e:\n                logger.error(f\"Error sending message: {e}\")\n                self.is_connected = False\n    \n    async def _send_error(self, error_message: str):\n        \"\"\"Send error message to backend\"\"\"\n        await self._send_message({\n            \"type\": \"error\",\n            \"message\": error_message,\n            \"timestamp\": time.time()\n        })\n    \n    async def _heartbeat_loop(self):\n        \"\"\"Send periodic heartbeat to backend\"\"\"\n        while self.is_running:\n            if self.is_connected:\n                await self._send_message({\n                    \"type\": \"heartbeat\",\n                    \"bridge_id\": \"cudnt_bridge\",\n                    \"timestamp\": time.time()\n                })\n            \n            await asyncio.sleep(self.config.heartbeat_interval)\n    \n    async def _status_update_loop(self):\n        \"\"\"Send periodic status updates to backend\"\"\"\n        while self.is_running:\n            if self.is_connected and self.vgpus:\n                status = self.get_system_status()\n                await self._send_message({\n                    \"type\": \"status_update\",\n                    \"data\": status\n                })\n            \n            await asyncio.sleep(10.0)  # Update every 10 seconds
+        }
+
+    async def _connection_loop(self):
+        """Maintain WebSocket connection to backend"""
+        reconnect_attempts = 0
+
+        while self.is_running and reconnect_attempts < self.config.max_reconnect_attempts:
+            try:
+                logger.info(f"Connecting to backend at {self.config.websocket_url}...")
+
+                async with websockets.connect(self.config.websocket_url) as websocket:
+                    self.websocket = websocket
+                    self.is_connected = True
+                    reconnect_attempts = 0
+
+                    logger.info("Connected to backend")
+
+                    # Send initial registration
+                    await self._send_message({
+                        "type": "bridge_registration",
+                        "bridge_id": "cudnt_bridge",
+                        "capabilities": {
+                            "max_vgpus": 10,
+                            "supported_operations": [
+                                "vector_add", "vector_multiply", "matrix_multiply",
+                                "convolution", "reduce_sum", "reduce_max",
+                                "monte_carlo", "mandelbrot", "fft", "sort"
+                            ]
+                        },
+                        "timestamp": time.time()
+                    })
+
+                    # Listen for messages
+                    async for message in websocket:
+                        await self._handle_message(json.loads(message))
+
+            except (websockets.exceptions.ConnectionClosed,
+                   websockets.exceptions.InvalidURI,
+                   ConnectionRefusedError) as e:
+                self.is_connected = False
+                reconnect_attempts += 1
+
+                logger.warning(f"Connection failed (attempt {reconnect_attempts}): {e}")
+
+                if reconnect_attempts < self.config.max_reconnect_attempts:
+                    await asyncio.sleep(self.config.reconnect_delay)
+
+            except Exception as e:
+                logger.error(f"Unexpected connection error: {e}")
+                self.is_connected = False
+                break
+
+        if reconnect_attempts >= self.config.max_reconnect_attempts:
+            logger.error("Max reconnection attempts reached. Giving up.")
+
+    async def _handle_message(self, message: Dict[str, Any]):
+        """Handle incoming messages from backend"""
+        try:
+            msg_type = message.get("type")
+
+            if msg_type == "create_vgpu":
+                await self.create_vgpu(message["vgpu_id"], message["config"])
+            elif msg_type == "start_vgpu":
+                await self.start_vgpu(message["vgpu_id"])
+            elif msg_type == "stop_vgpu":
+                await self.stop_vgpu(message["vgpu_id"])
+            elif msg_type == "delete_vgpu":
+                await self.delete_vgpu(message["vgpu_id"])
+            elif msg_type == "submit_job":
+                await self.submit_job(message["job_data"])
+            elif msg_type == "get_status":
+                status = self.get_system_status()
+                await self._send_message({
+                    "type": "status_response",
+                    "data": status,
+                    "request_id": message.get("request_id")
+                })
+            elif msg_type == "ping":
+                await self._send_message({"type": "pong", "timestamp": time.time()})
+            elif msg_type == "system-status":
+                # Server is sending system status updates - just acknowledge
+                logger.debug(f"Received system status: {message.get('data', {})}")
+            elif msg_type == "error":
+                # Server is sending error messages
+                logger.warning(f"Server error: {message.get('message', 'Unknown error')}")
+            elif msg_type == "job-progress-update":
+                # Server is sending job progress updates
+                logger.debug(f"Job progress update: {message.get('data', {})}")
+            elif msg_type == "system-metrics-update":
+                # Server is sending system metrics updates
+                logger.debug(f"System metrics update: {message.get('data', {})}")
+            elif msg_type == "registration_ack":
+                # Server acknowledged our registration
+                logger.info(f"Bridge registration acknowledged: {message.get('message', 'OK')}")
+            else:
+                logger.warning(f"Unknown message type: {msg_type}")
+
+        except Exception as e:
+            logger.error(f"Error handling message: {e}")
+            await self._send_error(f"Message handling error: {str(e)}")
+
+    async def _send_message(self, message: Dict[str, Any]):
+        """Send message to backend"""
+        if self.websocket and self.is_connected:
+            try:
+                await self.websocket.send(json.dumps(message))
+            except Exception as e:
+                logger.error(f"Error sending message: {e}")
+                self.is_connected = False
+
+    async def _send_error(self, error_message: str):
+        """Send error message to backend"""
+        await self._send_message({
+            "type": "error",
+            "message": error_message,
+            "timestamp": time.time()
+        })
+
+    async def _heartbeat_loop(self):
+        """Send periodic heartbeat to backend"""
+        while self.is_running:
+            if self.is_connected:
+                await self._send_message({
+                    "type": "heartbeat",
+                    "bridge_id": "cudnt_bridge",
+                    "timestamp": time.time()
+                })
+
+            await asyncio.sleep(self.config.heartbeat_interval)
+
+    async def _status_update_loop(self):
+        """Send periodic status updates to backend"""
+        while self.is_running:
+            if self.is_connected and self.vgpus:
+                status = self.get_system_status()
+                await self._send_message({
+                    "type": "status_update",
+                    "data": status
+                })
+
+            await asyncio.sleep(10.0)  # Update every 10 seconds
 
 
 # CLI interface for running the bridge standalone
-if __name__ == \"__main__\":\n    import argparse\n    \n    parser = argparse.ArgumentParser(description=\"CUDNT Bridge\")\n    parser.add_argument(\"--host\", default=\"localhost\", help=\"Backend host\")\n    parser.add_argument(\"--port\", type=int, default=5000, help=\"Backend port\")\n    parser.add_argument(\"--log-level\", default=\"INFO\", help=\"Log level\")\n    \n    args = parser.parse_args()\n    \n    # Configure logging\n    logging.basicConfig(\n        level=getattr(logging, args.log_level.upper()),\n        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'\n    )\n    \n    # Create and run bridge\n    config = BridgeConfig(backend_host=args.host, backend_port=args.port)\n    bridge = CUDNTBridge(config)\n    \n    async def main():\n        try:\n            await bridge.start()\n            # Keep running until interrupted\n            while bridge.is_running:\n                await asyncio.sleep(1)\n        except KeyboardInterrupt:\n            logger.info(\"Received interrupt signal\")\n        finally:\n            await bridge.stop()\n    \n    asyncio.run(main())
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="CUDNT Bridge")
+    parser.add_argument("--host", default="localhost", help="Backend host")
+    parser.add_argument("--port", type=int, default=5000, help="Backend port")
+    parser.add_argument("--log-level", default="INFO", help="Log level")
+
+    args = parser.parse_args()
+
+    # Configure logging
+    logging.basicConfig(
+        level=getattr(logging, args.log_level.upper()),
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+
+    # Create and run bridge
+    config = BridgeConfig(backend_host=args.host, backend_port=args.port)
+    bridge = CUDNTBridge(config)
+
+    async def main():
+        try:
+            await bridge.start()
+            # Keep running until interrupted
+            while bridge.is_running:
+                await asyncio.sleep(1)
+        except KeyboardInterrupt:
+            logger.info("Received interrupt signal")
+        finally:
+            await bridge.stop()
+
+    asyncio.run(main())

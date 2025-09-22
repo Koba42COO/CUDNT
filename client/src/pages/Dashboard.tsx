@@ -12,17 +12,37 @@ import { Badge } from "@/components/ui/badge";
 import { Activity, AlertCircle, CheckCircle, Clock, Loader2 } from "lucide-react";
 import type { VirtualGPUResponse, ComputeJobResponse, SystemStatus } from "@shared/schema";
 
-// Helper function to format duration from seconds to MM:SS or HH:MM:SS
+// Helper function to format duration from seconds to a user-friendly format
 function formatDuration(seconds: number): string {
+  if (seconds === 0) return "00:00";
+
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remainingSeconds = Math.floor(seconds % 60);
-  
+
   if (hours > 0) {
-    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
+    return `${hours}h ${minutes}m ${remainingSeconds}s`;
+  } else if (minutes > 0) {
+    return `${minutes}m ${remainingSeconds}s`;
   } else {
-    return `${minutes.toString().padStart(2, '0')}:${remainingSeconds.toString().padStart(2, '0')}`;
+    return `${remainingSeconds}s`;
   }
+}
+
+// Helper function to format duration for display with live updates
+function formatDurationDisplay(duration: number, status: string): string {
+  if (status === "running") {
+    return `⏱️ ${formatDuration(duration)}`;
+  } else if (status === "paused") {
+    return `⏸️ ${formatDuration(duration)}`;
+  } else if (status === "queued") {
+    return "⏳ Queued";
+  } else if (status === "completed") {
+    return `✅ ${formatDuration(duration)}`;
+  } else if (status === "failed") {
+    return `❌ ${formatDuration(duration)}`;
+  }
+  return formatDuration(duration);
 }
 
 export default function Dashboard() {
@@ -68,13 +88,31 @@ export default function Dashboard() {
   ] : [];
 
   // Fetch System Logs from API
-  const { 
-    data: logs = [], 
-    isLoading: logsLoading, 
-    error: logsError 
+  const {
+    data: logs = [],
+    isLoading: logsLoading,
+    error: logsError
   } = useQuery<any[]>({
     queryKey: ["/api/logs"],
     refetchInterval: 10000, // Refresh every 10 seconds
+  });
+
+  // Fetch user recommendations and insights
+  const {
+    data: userRecommendations,
+    isLoading: recommendationsLoading
+  } = useQuery<{
+    favoriteVGPUs: string[];
+    suggestedConfigs: Record<string, { cores: number; memory: number; priority: string }>;
+    efficiencyTips: string[];
+    usageInsights: {
+      peakUsageHours: number[];
+      mostUsedVGPU: string;
+      averageUtilization: number;
+    };
+  }>({
+    queryKey: ["/api/user-behavior/recommendations"],
+    refetchInterval: 30000, // Refresh every 30 seconds
   });
 
   // Show loading state
@@ -117,6 +155,34 @@ export default function Dashboard() {
 
   const handleConfigureVGPU = (id: string) => {
     console.log(`Configure VGPU ${id}`);
+  };
+
+  // Job handler functions
+  const handlePauseJob = async (id: string) => {
+    try {
+      await apiRequest("POST", `/api/jobs/${id}/pause`);
+      queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
+    } catch (error) {
+      console.error(`Failed to pause job:`, error);
+    }
+  };
+
+  const handleResumeJob = async (id: string) => {
+    try {
+      await apiRequest("POST", `/api/jobs/${id}/start`);
+      queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
+    } catch (error) {
+      console.error(`Failed to resume job:`, error);
+    }
+  };
+
+  const handleCancelJob = async (id: string) => {
+    try {
+      await apiRequest("POST", `/api/jobs/${id}/cancel`);
+      queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
+    } catch (error) {
+      console.error(`Failed to cancel job:`, error);
+    }
   };
 
   const handleJobAction = async (id: string, action: "start" | "pause" | "cancel") => {
@@ -170,7 +236,7 @@ export default function Dashboard() {
 
       <SystemMetrics
         totalCores={systemStatus?.hostCapacity?.totalCores || 0}
-        activeCores={systemStatus?.hostCapacity?.totalCores - (systemStatus?.hostCapacity?.availableCores || 0) || 0}
+        activeCores={(systemStatus?.hostCapacity?.totalCores || 0) - (systemStatus?.hostCapacity?.availableCores || 0)}
         totalMemory={systemStatus?.hostCapacity?.totalMemory || 0}
         usedMemory={(systemStatus?.hostCapacity?.totalMemory || 0) - (systemStatus?.hostCapacity?.availableMemory || 0)}
         activeVGPUs={systemStatus?.activeVGPUs || 0}
@@ -202,13 +268,15 @@ export default function Dashboard() {
                   name={vgpu.name}
                   cores={vgpu.cores}
                   utilization={vgpu.utilization || 0}
-                  status={vgpu.status}
+                  status={(vgpu.status as "active" | "idle" | "error" | "disabled") || "idle"}
                   memory={{
                     used: vgpu.memoryUsed || 0,
                     total: vgpu.memory || 0
                   }}
                   onToggle={handleToggleVGPU}
                   onConfigure={handleConfigureVGPU}
+                  vgpu={vgpu}
+                  userId="current-user"
                 />
               ))}
             </div>
@@ -222,11 +290,11 @@ export default function Dashboard() {
                   key={job.id}
                   id={job.id}
                   name={job.name}
-                  status={job.status}
+                  status={(job.status as "running" | "queued" | "completed" | "failed" | "paused") || "queued"}
                   progress={job.progress || 0}
-                  duration={job.duration ? formatDuration(job.duration) : "00:00"}
+                  duration={formatDurationDisplay(job.duration || 0, job.status)}
                   vgpuId={job.vgpuId || "unassigned"}
-                  priority={job.priority}
+                  priority={(job.priority as "high" | "medium" | "low") || "medium"}
                   onAction={handleJobAction}
                 />
               ))}
@@ -281,6 +349,133 @@ export default function Dashboard() {
               </div>
             </CardContent>
           </Card>
+        </div>
+
+        {/* Personalized Insights Section */}
+        {userRecommendations && !recommendationsLoading && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Activity className="h-5 w-5" />
+                  Your Usage Insights
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="text-center p-4 bg-muted/50 rounded-lg">
+                      <div className="text-2xl font-bold text-chart-1">
+                        {userRecommendations.usageInsights?.mostUsedVGPU || 'vgpu-002'}
+                      </div>
+                      <div className="text-sm text-muted-foreground">Most Used VGPU</div>
+                    </div>
+                    <div className="text-center p-4 bg-muted/50 rounded-lg">
+                      <div className="text-2xl font-bold text-chart-2">
+                        {userRecommendations.usageInsights?.averageUtilization || 65}%
+                      </div>
+                      <div className="text-sm text-muted-foreground">Avg Utilization</div>
+                    </div>
+                  </div>
+                  <div>
+                    <h4 className="font-medium mb-2">Efficiency Tips</h4>
+                    <ul className="space-y-1">
+                      {userRecommendations.efficiencyTips?.map((tip: string, index: number) => (
+                        <li key={index} className="text-sm text-muted-foreground flex items-start gap-2">
+                          <div className="w-1 h-1 bg-chart-1 rounded-full mt-2 flex-shrink-0" />
+                          {tip}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <CheckCircle className="h-5 w-5" />
+                  Quick Actions
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3">
+                  <div className="text-sm font-medium">Favorite VGPUs</div>
+                  <div className="flex flex-wrap gap-2">
+                    {userRecommendations.favoriteVGPUs?.map((vgpuId: string) => {
+                      const vgpu = vgpus.find(v => v.id === vgpuId);
+                      return vgpu ? (
+                        <Badge
+                          key={vgpuId}
+                          variant="outline"
+                          className="cursor-pointer hover:bg-muted"
+                          onClick={() => handleToggleVGPU(vgpuId)}
+                        >
+                          {vgpu.name}
+                        </Badge>
+                      ) : null;
+                    })}
+                  </div>
+
+                  <div className="pt-2 border-t">
+                    <div className="text-sm font-medium mb-2">Peak Usage Hours</div>
+                    <div className="text-sm text-muted-foreground">
+                      {userRecommendations.usageInsights?.peakUsageHours?.map((hour: number) =>
+                        `${hour % 12 || 12}${hour >= 12 ? 'PM' : 'AM'}`
+                      ).join(', ') || '2PM, 3PM, 4PM'}
+                    </div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {/* Virtual GPUs Section */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div>
+            <h2 className="text-xl font-semibold mb-4">Virtual GPUs</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {vgpus.map((vgpu) => (
+                <VirtualGPUCard
+                  key={vgpu.id}
+                  id={vgpu.id}
+                  name={vgpu.name}
+                  cores={vgpu.cores}
+                  utilization={vgpu.utilization || 0}
+                  status={(vgpu.status as "active" | "idle" | "error" | "disabled") || "idle"}
+                  memory={{
+                    used: vgpu.memoryUsed || 0,
+                    total: vgpu.memory || 0
+                  }}
+                  onToggle={handleToggleVGPU}
+                  onConfigure={handleConfigureVGPU}
+                  vgpu={vgpu}
+                  userId="current-user"
+                />
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <h2 className="text-xl font-semibold mb-4">Compute Jobs</h2>
+            <div className="space-y-4">
+              {jobs.map((job) => (
+                <ComputeJobCard
+                  key={job.id}
+                  id={job.id}
+                  name={job.name}
+                  status={(job.status as "running" | "queued" | "completed" | "failed" | "paused") || "queued"}
+                  progress={job.progress || 0}
+                  priority={(job.priority as "high" | "medium" | "low") || "medium"}
+                  duration={job.duration ? formatDuration(job.duration) : "00:00"}
+                  vgpuId={job.vgpuId || "unassigned"}
+                  onAction={handleJobAction}
+                />
+              ))}
+            </div>
+          </div>
         </div>
       </div>
     </div>

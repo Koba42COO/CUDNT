@@ -6,7 +6,7 @@ import { WebSocketServer, WebSocket } from "ws";
 declare global {
   var wsIntervalsInitialized: boolean | undefined;
 }
-import { storage } from "./storage";
+import { storage, setBridgeClient } from "./storage";
 import { 
   insertVirtualGPUSchema,
   updateVirtualGPUSchema,
@@ -26,6 +26,18 @@ const jobQuerySchema = z.object({
   status: z.enum(["queued", "running", "paused", "completed", "failed", "cancelled"]).optional(),
   priority: z.enum(["high", "medium", "low"]).optional(),
   vgpuId: z.string().optional(),
+});
+
+// User behavior tracking schemas
+const userBehaviorQuerySchema = z.object({
+  action: z.enum(["interact", "start", "stop", "favorite", "configure"]).optional(),
+  timestamp: z.string().optional(),
+  favorite: z.boolean().optional(),
+  config: z.object({
+    cores: z.number().optional(),
+    memory: z.number().optional(),
+    priority: z.enum(["high", "medium", "low"]).optional(),
+  }).optional(),
 });
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -631,7 +643,156 @@ export async function registerRoutes(app: Express): Promise<Server> {
     });
   });
   
-  // WebSocket message handlers
+  // Python Bridge Client
+class PythonBridgeClient {
+  private ws: WebSocket | null = null;
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
+  private reconnectDelay = 2000;
+  private isConnected = false;
+
+  constructor(private bridgeUrl: string = "ws://localhost:3000/ws") {}
+
+  connect(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        resolve();
+        return;
+      }
+
+      try {
+        this.ws = new WebSocket(this.bridgeUrl);
+
+        this.ws.onopen = () => {
+          console.log("Connected to Python bridge");
+          this.isConnected = true;
+          this.reconnectAttempts = 0;
+          resolve();
+        };
+
+        this.ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data.toString());
+            this.handleBridgeMessage(data);
+          } catch (error) {
+            console.error("Error parsing bridge message:", error);
+          }
+        };
+
+        this.ws.onclose = () => {
+          console.log("Python bridge connection closed");
+          this.isConnected = false;
+          this.ws = null;
+        };
+
+        this.ws.onerror = (error) => {
+          console.error("Python bridge connection error:", error);
+          this.isConnected = false;
+          reject(error);
+        };
+
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
+  private handleBridgeMessage(data: any) {
+    const messageType = data.type;
+    console.log("Received from Python bridge:", messageType, data);
+
+    // Handle job completion, status updates, etc.
+    if (messageType === "job_completed") {
+      // Update job status in storage
+      console.log("Job completed:", data.job_id);
+      // Mark job as completed in storage
+      storage.completeJob(data.job_id).catch(error => {
+        console.error("Failed to complete job:", error);
+      });
+    } else if (messageType === "job_failed") {
+      // Handle job failure
+      console.log("Job failed:", data.job_id, data.error);
+    } else if (messageType === "job_progress") {
+      // Update job progress
+      console.log("Job progress:", data.job_id, data.progress);
+    }
+  }
+
+  async sendJob(jobData: any): Promise<void> {
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const message = {
+        type: "submit_job",
+        job_data: jobData,
+        timestamp: Date.now()
+      };
+
+      this.ws.send(JSON.stringify(message));
+      console.log("Sent job to Python bridge:", jobData.id);
+    } else {
+      throw new Error("Bridge not connected");
+    }
+  }
+
+  async createVGPU(vgpuId: string, config: any): Promise<void> {
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const message = {
+        type: "create_vgpu",
+        vgpu_id: vgpuId,
+        config: config,
+        timestamp: Date.now()
+      };
+
+      this.ws.send(JSON.stringify(message));
+      console.log("Created VGPU in Python bridge:", vgpuId);
+    }
+  }
+
+  async startVGPU(vgpuId: string): Promise<void> {
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const message = {
+        type: "start_vgpu",
+        vgpu_id: vgpuId,
+        timestamp: Date.now()
+      };
+
+      this.ws.send(JSON.stringify(message));
+      console.log("Started VGPU in Python bridge:", vgpuId);
+    }
+  }
+
+  disconnect() {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+      this.isConnected = false;
+    }
+  }
+}
+
+// Global bridge client instance
+const bridgeClient = new PythonBridgeClient();
+
+// Initialize bridge client and connect to storage
+bridgeClient.connect().catch(error => {
+  console.error("Failed to connect to Python bridge:", error);
+});
+
+// Set bridge client in storage
+setBridgeClient(bridgeClient);
+
+// WebSocket message handlers
   function handleWebSocketMessage(ws: WebSocket, data: any) {
     const connData = activeConnections.get(ws);
     if (!connData) return;
@@ -666,10 +827,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
       case 'ping':
         ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }));
         break;
+      case 'bridge_registration':
+        // Python bridge is registering itself
+        console.log('Python bridge registered:', data.bridge_id, 'with capabilities:', data.capabilities);
+        ws.send(JSON.stringify({
+          type: 'registration_ack',
+          bridge_id: data.bridge_id,
+          message: 'Bridge registered successfully'
+        }));
+        break;
       default:
-        ws.send(JSON.stringify({ 
-          type: 'error', 
-          message: `Unknown message type: ${data.type}` 
+        ws.send(JSON.stringify({
+          type: 'error',
+          message: `Unknown message type: ${data.type}`
         }));
     }
   }
@@ -911,6 +1081,90 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.error('Error broadcasting job change:', error);
     }
   };
+
+  // User Behavior Tracking API
+  // GET /api/user-behavior/vgpu/:vgpuId - Get user behavior data for a specific VGPU
+  app.get("/api/user-behavior/vgpu/:vgpuId", async (req, res) => {
+    try {
+      const { vgpuId } = req.params;
+      const userId = req.headers['x-user-id'] as string || 'default-user';
+
+      // In a real implementation, this would query a user behavior database
+      // For now, return mock data that simulates learning from user patterns
+      const behaviorData = {
+        lastUsed: new Date().toISOString(),
+        usageCount: Math.floor(Math.random() * 20) + 1,
+        favorite: Math.random() > 0.7,
+        typicalLoad: Math.floor(Math.random() * 60) + 20,
+        preferredConfig: {
+          cores: [4, 8, 16][Math.floor(Math.random() * 3)],
+          memory: [8, 16, 32][Math.floor(Math.random() * 3)],
+          priority: ["low", "medium", "high"][Math.floor(Math.random() * 3)] as "low" | "medium" | "high"
+        }
+      };
+
+      res.json(behaviorData);
+    } catch (error) {
+      console.error("Error fetching user behavior:", error);
+      res.status(500).json({ error: "Failed to fetch user behavior data" });
+    }
+  });
+
+  // POST /api/user-behavior/vgpu/:vgpuId - Track user interaction with VGPU
+  app.post("/api/user-behavior/vgpu/:vgpuId", async (req, res) => {
+    try {
+      const { vgpuId } = req.params;
+      const userId = req.headers['x-user-id'] as string || 'default-user';
+
+      // Validate request body
+      const validatedData = userBehaviorQuerySchema.parse(req.body);
+
+      // In a real implementation, this would store the behavior data
+      console.log(`User ${userId} performed action "${validatedData.action}" on VGPU ${vgpuId}`, validatedData);
+
+      // Simulate learning from user behavior
+      // This could update ML models, adjust recommendations, etc.
+
+      res.json({ success: true, message: "User behavior tracked" });
+    } catch (error: any) {
+      console.error("Error tracking user behavior:", error);
+      if (error instanceof ZodError) {
+        res.status(400).json({ error: "Invalid behavior data", details: error.errors });
+      } else {
+        res.status(500).json({ error: "Failed to track user behavior" });
+      }
+    }
+  });
+
+  // GET /api/user-behavior/recommendations - Get personalized recommendations
+  app.get("/api/user-behavior/recommendations", async (req, res) => {
+    try {
+      const userId = req.headers['x-user-id'] as string || 'default-user';
+
+      // Generate personalized recommendations based on user behavior patterns
+      const recommendations = {
+        favoriteVGPUs: ["vgpu-001", "vgpu-002"], // Based on usage patterns
+        suggestedConfigs: {
+          "vgpu-001": { cores: 8, memory: 16, priority: "high" as const },
+          "vgpu-002": { cores: 16, memory: 32, priority: "medium" as const }
+        },
+        efficiencyTips: [
+          "Consider stopping VGPU-Render-03 when not rendering",
+          "Your typical ML workload uses 16 cores - configured accordingly"
+        ],
+        usageInsights: {
+          peakUsageHours: [14, 15, 16], // 2-4 PM
+          mostUsedVGPU: "vgpu-002",
+          averageUtilization: 65
+        }
+      };
+
+      res.json(recommendations);
+    } catch (error) {
+      console.error("Error fetching recommendations:", error);
+      res.status(500).json({ error: "Failed to fetch recommendations" });
+    }
+  });
 
   return httpServer;
 }

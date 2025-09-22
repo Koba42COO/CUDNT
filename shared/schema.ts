@@ -38,6 +38,7 @@ export const computeJobs = pgTable("compute_jobs", {
   startTime: timestamp("start_time"),
   endTime: timestamp("end_time"),
   duration: integer("duration").default(0), // in seconds
+  estimatedDuration: integer("estimated_duration").default(300), // estimated duration in seconds (5 minutes default)
   jobType: text("job_type").notNull(), // matrix_mult, neural_net, vector_ops, etc.
   parameters: json("parameters").default('{}'), // job-specific configuration
   createdAt: timestamp("created_at").defaultNow(),
@@ -176,7 +177,7 @@ export type SystemStatus = {
   memoryUtilization: number;
   throughput: number;
   systemLoad: number;
-  hostCapacity: {
+  hostCapacity?: {
     totalCores: number;
     availableCores: number;
     totalMemory: number;

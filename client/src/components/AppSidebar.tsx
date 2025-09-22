@@ -9,16 +9,18 @@ import {
   SidebarMenuItem,
   SidebarHeader,
 } from "@/components/ui/sidebar";
-import { 
-  Cpu, 
-  Activity, 
-  Settings2, 
-  FileText, 
+import {
+  Cpu,
+  Activity,
+  Settings2,
+  FileText,
   TrendingUp,
   Zap,
   Home,
   Database,
-  Brain
+  Brain,
+  User,
+  BookOpen
 } from "lucide-react";
 import { Link, useLocation } from "wouter";
 
@@ -57,6 +59,19 @@ const menuItems = [
     title: "Wallace Transform",
     url: "/wallace",
     icon: Brain,
+  },
+  {
+    title: "Documentation",
+    url: "/docs",
+    icon: BookOpen,
+  },
+];
+
+const userItems = [
+  {
+    title: "User Settings",
+    url: "/settings",
+    icon: User,
   },
 ];
 
@@ -119,7 +134,29 @@ export function AppSidebar() {
             <SidebarMenu>
               {systemItems.map((item) => (
                 <SidebarMenuItem key={item.title}>
-                  <SidebarMenuButton 
+                  <SidebarMenuButton
+                    asChild
+                    isActive={location === item.url}
+                    data-testid={`nav-${item.title.toLowerCase().replace(/\s+/g, '-')}`}
+                  >
+                    <Link href={item.url}>
+                      <item.icon />
+                      <span>{item.title}</span>
+                    </Link>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>User</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {userItems.map((item) => (
+                <SidebarMenuItem key={item.title}>
+                  <SidebarMenuButton
                     asChild
                     isActive={location === item.url}
                     data-testid={`nav-${item.title.toLowerCase().replace(/\s+/g, '-')}`}

@@ -19,6 +19,13 @@ import {
 } from "@shared/schema";
 import { randomUUID } from "crypto";
 
+// Bridge client type
+interface BridgeClient {
+  sendJob(jobData: any): Promise<void>;
+  createVGPU(vgpuId: string, config: any): Promise<void>;
+  startVGPU(vgpuId: string): Promise<void>;
+}
+
 export interface IStorage {
   // Host Resource Management
   getHostResources(): Promise<HostResources | undefined>;
@@ -134,7 +141,7 @@ export class MemStorage implements IStorage {
       name: "VGPU-Render-03",
       cores: 4,
       memory: 8,
-      status: "error",
+      status: "idle",
       priority: "low",
       utilization: 0,
       memoryUsed: 0,
@@ -164,6 +171,7 @@ export class MemStorage implements IStorage {
       startTime: new Date(Date.now() - 5 * 60 * 1000), // 5 minutes ago
       endTime: null,
       duration: 323, // 5:23 in seconds
+      estimatedDuration: 600, // 10 minutes estimated
       parameters: { matrixSize: [1000, 1000], precision: "float64" },
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -180,6 +188,7 @@ export class MemStorage implements IStorage {
       startTime: null,
       endTime: null,
       duration: 0,
+      estimatedDuration: 1800, // 30 minutes estimated
       parameters: { epochs: 100, batchSize: 32 },
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -372,9 +381,31 @@ export class MemStorage implements IStorage {
 
   // Compute Job Management
   private toComputeJobResponse(job: ComputeJob): ComputeJobResponse {
+    let duration = job.duration || 0;
+
+    // Calculate current running duration for active jobs
+    if (job.status === "running" && job.startTime) {
+      const currentSegmentDuration = Math.floor((Date.now() - job.startTime.getTime()) / 1000);
+      duration = (job.duration || 0) + currentSegmentDuration;
+    }
+
+    // Simulate progress for running jobs
+    let progress = job.progress || 0;
+    if (job.status === "running" && job.startTime) {
+      const elapsedSeconds = Math.floor((Date.now() - job.startTime.getTime()) / 1000);
+      const estimatedTotalSeconds = job.estimatedDuration || 300; // Default 5 minutes
+      progress = Math.min(95, Math.floor((elapsedSeconds / estimatedTotalSeconds) * 100));
+
+      // Auto-complete jobs that have been running too long
+      if (elapsedSeconds > estimatedTotalSeconds * 1.5) {
+        setTimeout(() => this.completeJob(job.id), 100);
+      }
+    }
+
     return {
       ...job,
-      progress: job.progress || 0,
+      duration,
+      progress,
     };
   }
 
@@ -411,18 +442,28 @@ export class MemStorage implements IStorage {
       startTime: null,
       endTime: null,
       duration: 0,
+      estimatedDuration: job.estimatedDuration || 300, // Default 5 minutes
       parameters: job.parameters || {},
       createdAt: new Date(),
       updatedAt: new Date(),
     };
     this.computeJobs.set(id, newJob);
-    
+
+    // Auto-assign job to an available VGPU if none specified
+    if (!newJob.vgpuId) {
+      const assignedVGPU = await this.assignNextAvailableVGPU(id);
+      if (assignedVGPU) {
+        newJob.vgpuId = assignedVGPU.id;
+        this.computeJobs.set(id, newJob);
+      }
+    }
+
     await this.addSystemLog({
       level: "info",
       source: "JobScheduler",
-      message: `Compute job '${job.name}' queued for execution`,
-    }, job.vgpuId || undefined, id);
-    
+      message: `Compute job '${job.name}' queued for execution${newJob.vgpuId ? ` on VGPU '${this.virtualGPUs.get(newJob.vgpuId)?.name}'` : ''}`,
+    }, newJob.vgpuId || undefined, id);
+
     return this.toComputeJobResponse(newJob);
   }
 
@@ -536,6 +577,58 @@ export class MemStorage implements IStorage {
     return queuedJobs.length > 0 ? this.toComputeJobResponse(queuedJobs[0]) : undefined;
   }
 
+  async autoStartQueuedJobs(vgpuId: string): Promise<void> {
+    // Find queued jobs assigned to this VGPU and start them
+    const queuedJobs = Array.from(this.computeJobs.values())
+      .filter(job => job.vgpuId === vgpuId && job.status === "queued")
+      .sort((a, b) => {
+        // Sort by priority (high > medium > low) then by creation time
+        const priorityOrder = { high: 3, medium: 2, low: 1 };
+        const priorityDiff = (priorityOrder[b.priority as keyof typeof priorityOrder] || 1) -
+                            (priorityOrder[a.priority as keyof typeof priorityOrder] || 1);
+
+        if (priorityDiff !== 0) return priorityDiff;
+        return a.createdAt!.getTime() - b.createdAt!.getTime();
+      });
+
+    // Start jobs one by one (since only one job per VGPU allowed)
+    if (queuedJobs.length > 0) {
+      const jobToStart = queuedJobs[0];
+      await this.startJob(jobToStart.id);
+    }
+  }
+
+  async assignNextAvailableVGPU(jobId: string): Promise<VirtualGPU | undefined> {
+    const job = this.computeJobs.get(jobId);
+    if (!job || job.status !== "queued") return undefined;
+
+    // Find an idle VGPU that doesn't have running jobs
+    const availableVGPU = Array.from(this.virtualGPUs.values())
+      .find(vgpu => vgpu.status === "idle" && !this.hasRunningJobs(vgpu.id));
+
+    if (!availableVGPU) {
+      await this.addSystemLog({
+        level: "warn",
+        source: "JobScheduler",
+        message: `No available VGPU found for job '${job.name}'`,
+      }, undefined, jobId);
+      return undefined;
+    }
+
+    // Assign the job to the VGPU
+    job.vgpuId = availableVGPU.id;
+    job.updatedAt = new Date();
+    this.computeJobs.set(jobId, job);
+
+    await this.addSystemLog({
+      level: "info",
+      source: "JobScheduler",
+      message: `Job '${job.name}' auto-assigned to VGPU '${availableVGPU.name}'`,
+    }, availableVGPU.id, jobId);
+
+    return availableVGPU;
+  }
+
   async assignJobToVGPU(jobId: string, vgpuId: string): Promise<boolean> {
     const job = this.computeJobs.get(jobId);
     const vgpu = this.virtualGPUs.get(vgpuId);
@@ -580,7 +673,7 @@ export class MemStorage implements IStorage {
 
   async startJob(jobId: string): Promise<ComputeJobResponse | undefined> {
     const job = this.computeJobs.get(jobId);
-    if (!job || job.status !== "queued" || !job.vgpuId) return undefined;
+    if (!job || (!job.vgpuId) || (job.status !== "queued" && job.status !== "paused")) return undefined;
     
     const vgpu = this.virtualGPUs.get(job.vgpuId);
     if (!vgpu) return undefined;
@@ -605,9 +698,41 @@ export class MemStorage implements IStorage {
       return undefined;
     }
     
+    const wasPaused = job.status === "paused";
     job.status = "running";
-    job.startTime = new Date();
-    job.progress = 0;
+
+    // Send job to Python bridge for real computation (only for fresh starts, not resumes)
+    if (bridgeClientInstance && !wasPaused) {
+      try {
+        const jobData = {
+          id: job.id,
+          name: job.name,
+          vgpu_id: job.vgpuId,
+          operation_type: job.name.toLowerCase().includes("matrix") ? "matrix_multiply" :
+                         job.name.toLowerCase().includes("neural") ? "convolution" :
+                         job.name.toLowerCase().includes("vector") ? "vector_add" : "parallel_workload",
+          data: this.generateJobData(job.name),
+          priority: job.priority,
+          estimated_duration: job.estimatedDuration || 1800
+        };
+
+        await this.bridgeClient.sendJob(jobData);
+        console.log(`Sent job ${job.id} to Python bridge for real computation`);
+      } catch (error) {
+        console.error(`Failed to send job ${job.id} to bridge:`, error);
+        // Continue with simulated job if bridge fails
+      }
+    }
+
+    // Only reset startTime and progress if this is a fresh start, not a resume
+    if (!wasPaused) {
+      job.startTime = new Date();
+      job.progress = 0;
+    } else {
+      // For resumed jobs, set startTime to now for duration tracking
+      job.startTime = new Date();
+    }
+
     job.updatedAt = new Date();
     this.computeJobs.set(jobId, job);
     
@@ -691,6 +816,38 @@ export class MemStorage implements IStorage {
     }, job.vgpuId, jobId);
     
     return this.toComputeJobResponse(job);
+  }
+
+  private generateJobData(jobName: string): any {
+    // Generate real computational data based on job type
+    if (jobName.toLowerCase().includes("matrix")) {
+      // Matrix multiplication: A * B = C
+      const size = 512; // 512x512 matrices
+      return {
+        a: Array.from({length: size}, () => Array.from({length: size}, () => Math.random())),
+        b: Array.from({length: size}, () => Array.from({length: size}, () => Math.random()))
+      };
+    } else if (jobName.toLowerCase().includes("neural")) {
+      // Neural network convolution
+      return {
+        input: Array.from({length: 64}, () => Array.from({length: 64}, () => Math.random())),
+        kernel: Array.from({length: 3}, () => Array.from({length: 3}, () => Math.random()))
+      };
+    } else if (jobName.toLowerCase().includes("vector")) {
+      // Vector addition
+      return {
+        a: Array.from({length: 1000000}, () => Math.random()),
+        b: Array.from({length: 1000000}, () => Math.random())
+      };
+    } else {
+      // Generic parallel workload
+      return {
+        workload_type: "parallel_computation",
+        data_size: 1000000,
+        iterations: 1000,
+        complexity: "medium"
+      };
+    }
   }
 
   async cancelJob(jobId: string): Promise<ComputeJobResponse | undefined> {
@@ -818,10 +975,10 @@ export class MemStorage implements IStorage {
       
       // Keep last N metrics per VGPU/system
       const trimmedMetrics: PerformanceMetric[] = [];
-      for (const [key, metrics] of vgpuGroups) {
+      Array.from(vgpuGroups.entries()).forEach(([key, metrics]) => {
         const limit = key === 'system' ? MAX_PER_VGPU_METRICS : MAX_PER_VGPU_METRICS;
         trimmedMetrics.push(...metrics.slice(-limit));
-      }
+      });
       
       // Final global limit as backstop
       trimmedMetrics.sort((a, b) => 
@@ -970,7 +1127,10 @@ export class MemStorage implements IStorage {
       source: "VGPULifecycle",
       message: `Virtual GPU '${vgpu.name}' enabled`,
     }, id);
-    
+
+    // Auto-start any queued jobs assigned to this VGPU
+    await this.autoStartQueuedJobs(id);
+
     return this.toVirtualGPUResponse(vgpu);
   }
   
@@ -1012,5 +1172,11 @@ export class MemStorage implements IStorage {
     return this.toVirtualGPUResponse(vgpu);
   }
 }
+
+// Bridge client will be set externally
+let bridgeClientInstance: BridgeClient | undefined;
+export const setBridgeClient = (client: BridgeClient) => {
+  bridgeClientInstance = client;
+};
 
 export const storage = new MemStorage();

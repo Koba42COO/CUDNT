@@ -8,6 +8,15 @@ import { AppSidebar } from "@/components/AppSidebar";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import Dashboard from "@/pages/Dashboard";
+import VirtualGPUs from "@/pages/VirtualGPUs";
+import ComputeJobs from "@/pages/ComputeJobs";
+import Performance from "@/pages/Performance";
+import ResourceManager from "@/pages/ResourceManager";
+import SystemLogs from "@/pages/SystemLogs";
+import SystemStatus from "@/pages/SystemStatus";
+import PythonBridge from "@/pages/PythonBridge";
+import UserSettings from "@/pages/UserSettings";
+import Documentation from "@/pages/Documentation";
 import WallaceTransform from "@/pages/WallaceTransform";
 import NotFound from "@/pages/not-found";
 
@@ -15,13 +24,15 @@ function Router() {
   return (
     <Switch>
       <Route path="/" component={Dashboard} />
-      <Route path="/vgpus" component={Dashboard} />
-      <Route path="/jobs" component={Dashboard} />
-      <Route path="/performance" component={Dashboard} />
-      <Route path="/resources" component={Dashboard} />
-      <Route path="/logs" component={Dashboard} />
-      <Route path="/status" component={Dashboard} />
-      <Route path="/bridge" component={Dashboard} />
+      <Route path="/vgpus" component={VirtualGPUs} />
+      <Route path="/jobs" component={ComputeJobs} />
+      <Route path="/performance" component={Performance} />
+      <Route path="/resources" component={ResourceManager} />
+      <Route path="/logs" component={SystemLogs} />
+      <Route path="/status" component={SystemStatus} />
+      <Route path="/bridge" component={PythonBridge} />
+      <Route path="/docs" component={Documentation} />
+      <Route path="/settings" component={UserSettings} />
       <Route path="/wallace" component={WallaceTransform} />
       <Route component={NotFound} />
     </Switch>
